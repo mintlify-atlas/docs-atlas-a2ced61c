@@ -1,0 +1,187 @@
+---
+title: "Generate OpenAPI schemas from Go types with openapi3gen"
+description: "Use the openapi3gen package to produce OpenAPI SchemaRef objects from Go structs, with support for customizers, cycle detection, and component schemas."
+---
+
+The `openapi3gen` package uses Go reflection to generate `*openapi3.SchemaRef` values from any Go type. This is useful when you want to build an OpenAPI document programmatically — describe your request and response types as ordinary Go structs and let the generator produce the corresponding schema objects, including `$ref` pointers for types that appear more than once.
+
+## Basic usage
+
+`openapi3gen.NewSchemaRefForValue` is the main entry point. Pass a value of the type you want to describe, a `openapi3.Schemas` map for cycle-breaking component schemas, and any options:
+
+```go
+import (
+    "encoding/json"
+    "fmt"
+
+    "github.com/getkin/kin-openapi/openapi3"
+    "github.com/getkin/kin-openapi/openapi3gen"
+)
+
+type Address struct {
+    Street string `json:"street"`
+    City   string `json:"city"`
+    Zip    string `json:"zip"`
+}
+
+type User struct {
+    ID      int      `json:"id"`
+    Name    string   `json:"name"`
+    Email   string   `json:"email,omitempty"`
+    Active  bool     `json:"active"`
+    Score   float64  `json:"score"`
+    Tags    []string `json:"tags"`
+    Address *Address `json:"address,omitempty"`
+}
+
+func main() {
+    schemas := make(openapi3.Schemas)
+
+    schemaRef, err := openapi3gen.NewSchemaRefForValue(&User{}, schemas)
+    if err != nil {
+        panic(err)
+    }
+
+    data, _ := json.MarshalIndent(schemaRef, "", "  ")
+    fmt.Println(string(data))
+}
+```
+
+The second argument (`schemas`) receives any component schemas generated to break reference cycles. If the type graph is cycle-free you can pass `nil`.
+
+## Struct tags
+
+The generator respects standard Go JSON struct tags to determine field names and whether fields are required:
+
+| Tag value              | Effect                                                    |
+|------------------------|-----------------------------------------------------------|
+| `json:"name"`          | Uses `name` as the JSON property key.                     |
+| `json:"name,omitempty"`| Field is optional (not added to `required`).              |
+| `json:"-"`             | Field is excluded from the schema.                        |
+| (no tag)               | Field is skipped unless `UseAllExportedFields()` is set.  |
+
+## Options
+
+Pass option functions to `NewSchemaRefForValue` to change the generation behavior.
+
+### Include all exported fields
+
+By default, only fields with a `json` struct tag are included. `UseAllExportedFields` overrides this and generates schema properties for every exported field, using the field name lowercased as the property name:
+
+```go
+schemaRef, err := openapi3gen.NewSchemaRefForValue(
+    &User{},
+    schemas,
+    openapi3gen.UseAllExportedFields(),
+)
+```
+
+### Detect cycles as errors
+
+By default, when a type graph contains a cycle (a type that directly or indirectly references itself), the generator emits a `$ref` schema to break the cycle. Use `ThrowErrorOnCycle` to return a `*CycleError` instead:
+
+```go
+schemaRef, err := openapi3gen.NewSchemaRefForValue(
+    &Node{},
+    schemas,
+    openapi3gen.ThrowErrorOnCycle(),
+)
+if err != nil {
+    var cycleErr *openapi3gen.CycleError
+    if errors.As(err, &cycleErr) {
+        fmt.Println("circular type detected")
+    }
+}
+```
+
+### Customizing generated schemas
+
+`SchemaCustomizer` accepts a `SchemaCustomizerFn` callback that is called for each field during generation. Use it to add extra constraints (enum values, minimum/maximum, descriptions) or to honour custom struct tags:
+
+```go
+type Product struct {
+    ID       int    `json:"id"    minimum:"1"`
+    Name     string `json:"name"  maxLength:"200"`
+    Category string `json:"category"`
+}
+
+customizer := openapi3gen.SchemaCustomizer(
+    func(name string, t reflect.Type, tag reflect.StructTag, schema *openapi3.Schema) error {
+        if min := tag.Get("minimum"); min != "" {
+            v, _ := strconv.ParseFloat(min, 64)
+            schema.Min = &v
+        }
+        if ml := tag.Get("maxLength"); ml != "" {
+            v, _ := strconv.ParseUint(ml, 10, 64)
+            schema.MaxLength = &v
+        }
+        return nil
+    },
+)
+
+schemaRef, err := openapi3gen.NewSchemaRefForValue(&Product{}, schemas, customizer)
+```
+
+Return an `*ExcludeSchemaSentinel` error from the callback to omit a specific field entirely from the generated schema:
+
+```go
+customizer := openapi3gen.SchemaCustomizer(
+    func(name string, t reflect.Type, tag reflect.StructTag, schema *openapi3.Schema) error {
+        if tag.Get("internal") == "true" {
+            return &openapi3gen.ExcludeSchemaSentinel{}
+        }
+        return nil
+    },
+)
+```
+
+### Exporting component schemas
+
+Use `CreateComponentSchemas` to control whether generated schemas are exported into the `#/components/schemas` section, reducing duplication across routes:
+
+```go
+schemaRef, err := openapi3gen.NewSchemaRefForValue(
+    &User{},
+    schemas,
+    openapi3gen.CreateComponentSchemas(openapi3gen.ExportComponentSchemasOptions{
+        ExportComponentSchemas: true,
+        ExportTopLevelSchema:   true,
+        ExportGenerics:         false,
+    }),
+)
+```
+
+## Custom schema for a type
+
+Implement the `SetSchemar` interface on a Go type to take full control of how that type's schema is generated. This is useful for types like `uuid.UUID` or `decimal.Decimal` that should map to a specific OpenAPI schema:
+
+```go
+type UUID [16]byte
+
+func (u UUID) SetSchema(schema *openapi3.Schema) {
+    schema.Type = &openapi3.Types{"string"}
+    schema.Format = "uuid"
+}
+```
+
+The generator detects the `SetSchemar` interface and calls `SetSchema` instead of reflecting over the type's fields.
+
+## Using the Generator directly
+
+For advanced use cases, create a `Generator` and call `NewSchemaRefForValue` on it. The generator accumulates all types it has seen in `Generator.Types` and tracks reference counts in `Generator.SchemaRefs`:
+
+```go
+g := openapi3gen.NewGenerator(
+    openapi3gen.UseAllExportedFields(),
+    openapi3gen.ThrowErrorOnCycle(),
+)
+
+schemas := make(openapi3.Schemas)
+schemaRef, err := g.NewSchemaRefForValue(&User{}, schemas)
+if err != nil {
+    panic(err)
+}
+
+// g.SchemaRefs holds all generated refs and their usage counts
+// g.Types maps reflect.Type -> *openapi3.SchemaRef
+```

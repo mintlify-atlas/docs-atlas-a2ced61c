@@ -1,0 +1,214 @@
+---
+title: "Customize schema validation error messages in kin-openapi"
+description: "Control what appears in kin-openapi schema validation errors — suppress sensitive value details or return custom messages with a per-validation formatter."
+---
+
+When kin-openapi validates a request or response body against an OpenAPI schema, any mismatch produces a `SchemaError` whose default message includes the failing reason, the full schema fragment, and the original value. While this detail is useful for debugging, it can expose sensitive input (such as passwords or tokens) in logs or HTTP error responses. The library gives you two ways to control the output: a global flag that strips schema and value details, and a per-validation function that lets you craft any message you want.
+
+## Suppressing value details globally
+
+Set `openapi3.SchemaErrorDetailsDisabled` to `true` before any validation occurs. When enabled, the error message contains only the human-readable `Reason` text — the schema excerpt and the original value are omitted.
+
+```go
+import "github.com/getkin/kin-openapi/openapi3"
+
+func main() {
+    // Suppress schema and value details in all schema error messages.
+    openapi3.SchemaErrorDetailsDisabled = true
+
+    // ... proceed with loading and validating as usual
+}
+```
+
+**Before** (`SchemaErrorDetailsDisabled = false`, the default):
+
+```
+string doesn't match the regular expression "[A-Z]"
+Schema:
+  {
+    "pattern": "[A-Z]"
+  }
+
+Value:
+  "secret"
+```
+
+**After** (`SchemaErrorDetailsDisabled = true`):
+
+```
+string doesn't match the regular expression "[A-Z]"
+```
+
+<Note>
+`SchemaErrorDetailsDisabled` is a package-level variable that affects all validation performed in the process. If you need different behaviour for different routes or requests, use `WithCustomSchemaErrorFunc` instead.
+</Note>
+
+## The SchemaError struct
+
+Every schema validation failure produces an `*openapi3.SchemaError`. Understanding its fields lets you build effective custom formatters:
+
+```go
+type SchemaError struct {
+    // Value is the input value that failed validation.
+    // Avoid including this in user-facing messages for sensitive fields.
+    Value any
+
+    // Schema is the schema fragment that the value was validated against.
+    Schema *Schema
+
+    // SchemaField is the name of the keyword that triggered the error,
+    // e.g. "type", "pattern", "minimum", "enum".
+    SchemaField string
+
+    // Reason is a human-readable description of the failure.
+    // It is guaranteed never to include the original value.
+    Reason string
+
+    // Origin is the underlying error that caused this SchemaError, if any.
+    // For example, ErrOneOfConflict when a value matches multiple oneOf schemas.
+    Origin error
+}
+```
+
+`SchemaError` also exposes `JSONPointer() []string`, which returns the path within the document that led to the failing value (e.g. `["body", "users", "0", "email"]`).
+
+## Fine-grained control with CustomSchemaErrorFunc
+
+For request- or response-specific customization, attach a `CustomSchemaErrorFunc` to an `openapi3filter.Options` value and pass it through `RequestValidationInput` or `ResponseValidationInput`.
+
+```go
+// CustomSchemaErrorFunc allows overriding the message for a SchemaError.
+// Returning an empty string falls back to the default Error() implementation.
+type CustomSchemaErrorFunc func(err *openapi3.SchemaError) string
+```
+
+### Safe error messages example
+
+The README recommends this pattern for APIs that must not leak input values:
+
+```go
+func validationOptions() *openapi3filter.Options {
+    options := &openapi3filter.Options{}
+    options.WithCustomSchemaErrorFunc(safeErrorMessage)
+    return options
+}
+
+// safeErrorMessage returns only the Reason field, which never contains
+// the original value.
+func safeErrorMessage(err *openapi3.SchemaError) string {
+    return err.Reason
+}
+```
+
+Pass the options to the validation input:
+
+```go
+requestInput := &openapi3filter.RequestValidationInput{
+    Request:    httpReq,
+    PathParams: pathParams,
+    Route:      route,
+    Options:    validationOptions(),
+}
+if err := openapi3filter.ValidateRequest(ctx, requestInput); err != nil {
+    // errors now contain only the Reason, never the raw value
+    http.Error(w, err.Error(), http.StatusBadRequest)
+}
+```
+
+### Returning structured errors
+
+You can return any string, including JSON-encoded details:
+
+```go
+options.WithCustomSchemaErrorFunc(func(err *openapi3.SchemaError) string {
+    return fmt.Sprintf(
+        `{"field":%q,"rule":%q,"message":%q}`,
+        strings.Join(err.JSONPointer(), "/"),
+        err.SchemaField,
+        err.Reason,
+    )
+})
+```
+
+<Tip>
+Return an empty string from your `CustomSchemaErrorFunc` to fall back to the library's default formatting for that particular error. This lets you customize only specific `SchemaField` values (e.g. `"pattern"`) while leaving others unchanged.
+</Tip>
+
+## Structured validation errors
+
+Beyond `SchemaError`, the filter layer wraps failures in structured error types that carry HTTP-level context.
+
+### RequestError and ResponseError
+
+```go
+// RequestError is returned by ValidateRequest.
+type RequestError struct {
+    Input       *RequestValidationInput
+    Parameter   *openapi3.Parameter  // set when a query/path/header param failed
+    RequestBody *openapi3.RequestBody // set when the request body failed
+    Reason      string
+    Err         error                // the underlying SchemaError or ParseError
+}
+
+// ResponseError is returned by ValidateResponse.
+type ResponseError struct {
+    Input  *ResponseValidationInput
+    Reason string
+    Err    error
+}
+```
+
+Both implement the standard `error` interface and `Unwrap()`, so you can use `errors.As` to extract the underlying `*openapi3.SchemaError`:
+
+```go
+if err := openapi3filter.ValidateRequest(ctx, input); err != nil {
+    var schemaErr *openapi3.SchemaError
+    if errors.As(err, &schemaErr) {
+        // Access schemaErr.Reason, schemaErr.SchemaField, etc.
+    }
+}
+```
+
+### ValidationError
+
+`openapi3filter.ValidationError` is a JSON:API-compatible error structure useful for producing machine-readable HTTP error bodies:
+
+```go
+type ValidationError struct {
+    Id     string              `json:"id,omitempty"`
+    Status int                 `json:"status,omitempty"`
+    Code   string              `json:"code,omitempty"`
+    Title  string              `json:"title,omitempty"`
+    Detail string              `json:"detail,omitempty"`
+    Source *ValidationErrorSource `json:"source,omitempty"`
+}
+
+type ValidationErrorSource struct {
+    // JSON Pointer to the failing entity, e.g. "/data/attributes/email"
+    Pointer   string `json:"pointer,omitempty"`
+    // Query parameter name that caused the error
+    Parameter string `json:"parameter,omitempty"`
+}
+```
+
+`ValidationError` implements both `error` and a `StatusCode() int` method for use with `go-kit`-style `DefaultErrorEncoder` middleware.
+
+### Extracting multi-errors
+
+When `Options.MultiError` is `true`, a single call to `ValidateRequest` can return an `openapi3.MultiError` containing multiple failures. Use `errors.As` with a `openapi3.MultiError` target, or range over the slice directly:
+
+```go
+opts := &openapi3filter.Options{MultiError: true}
+
+if err := openapi3filter.ValidateRequest(ctx, &openapi3filter.RequestValidationInput{
+    Options: opts,
+    // ...
+}); err != nil {
+    var me openapi3.MultiError
+    if errors.As(err, &me) {
+        for _, e := range me {
+            log.Println(e)
+        }
+    }
+}
+```

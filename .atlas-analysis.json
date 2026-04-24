@@ -1,0 +1,94 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "kin-openapi",
+  "projectDescription": "A Go library for parsing, validating, and converting OpenAPI 2.0 (Swagger) and OpenAPI 3.x documents, with support for HTTP request/response validation.",
+  "theme": "luma",
+  "primaryColor": "#2563EB",
+  "lightColor": "#3B82F6",
+  "darkColor": "#1D4ED8",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/loading-documents",
+              "concepts/schema-types",
+              "concepts/references-and-resolution"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/validating-documents",
+              "guides/request-response-validation",
+              "guides/routing",
+              "guides/schema-generation",
+              "guides/openapi2-to-openapi3"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/custom-content-types",
+              "advanced/custom-error-messages",
+              "advanced/internalizing-refs",
+              "advanced/source-origins",
+              "advanced/validation-options"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/packages",
+              "reference/changelog",
+              "reference/migration"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Load and parse OpenAPI 2.0 (Swagger) and 3.x documents from files, URLs, or bytes",
+    "Validate OpenAPI documents against the specification",
+    "Validate HTTP requests and responses against an OpenAPI spec",
+    "Convert OpenAPI 2.0 (Swagger) documents to OpenAPI 3.0",
+    "Generate OpenAPI schemas from Go types using openapi3gen",
+    "Route HTTP requests to matching OpenAPI operations via gorilla/mux",
+    "HTTP middleware for automatic request/response validation",
+    "Extensible: custom body decoders, unique-item checkers, schema error formatters",
+    "Source origin tracking (file, line, column) for each OpenAPI element"
+  ],
+  "publicApiSurface": [
+    "openapi3.NewLoader()",
+    "openapi3.Loader.LoadFromFile(path)",
+    "openapi3.Loader.LoadFromURI(url)",
+    "openapi3.Loader.LoadFromData(data)",
+    "openapi3.T.Validate(ctx, opts...)",
+    "openapi3filter.ValidateRequest(ctx, input)",
+    "openapi3filter.ValidateResponse(ctx, input)",
+    "openapi3filter.NewValidator(router, opts...)",
+    "openapi3filter.RegisterBodyDecoder(contentType, decoder)",
+    "openapi3filter.Options",
+    "openapi3gen.NewSchemaRefForValue(value, schemas, opts...)",
+    "openapi3gen.SchemaCustomizerFn",
+    "openapi2conv.ToV3(doc)",
+    "openapi2conv.FromV3(doc)",
+    "routers.Router.FindRoute(req)",
+    "gorillamux.NewRouter(doc)",
+    "openapi3.RegisterArrayUniqueItemsChecker(fn)",
+    "openapi3.InternalizeRefs(doc, refNameResolver)",
+    "openapi3.WithValidationOptions(ctx, opts...)"
+  ]
+}

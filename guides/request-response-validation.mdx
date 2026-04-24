@@ -1,0 +1,269 @@
+---
+title: "Validating HTTP requests and responses with openapi3filter"
+description: "Validate live HTTP traffic against an OpenAPI spec using the openapi3filter package, covering request bodies, parameters, and response payloads."
+---
+
+The `openapi3filter` package validates real HTTP requests and responses against a loaded OpenAPI document. It checks path parameters, query parameters, headers, request bodies, and response bodies — returning structured errors when the actual traffic does not conform to the spec. The typical workflow is: load and validate the document, create a router, find the route that matches an incoming request, validate the request, handle it, then validate the response.
+
+## Complete workflow
+
+<Steps>
+  <Step title="Load and validate the document">
+    Use `openapi3.Loader` to load the spec, then call `Validate` to confirm it is well-formed before building the router.
+
+    ```go
+    import (
+        "context"
+
+        "github.com/getkin/kin-openapi/openapi3"
+        "github.com/getkin/kin-openapi/openapi3filter"
+        "github.com/getkin/kin-openapi/routers/gorillamux"
+    )
+
+    ctx := context.Background()
+    loader := &openapi3.Loader{Context: ctx, IsExternalRefsAllowed: true}
+    doc, err := loader.LoadFromFile("openapi.yaml")
+    if err != nil {
+        panic(err)
+    }
+    if err = doc.Validate(ctx); err != nil {
+        panic(err)
+    }
+    ```
+  </Step>
+
+  <Step title="Create a router">
+    Build a router from the validated document. The router is used to match incoming `*http.Request` values to the operations defined in the spec.
+
+    ```go
+    router, err := gorillamux.NewRouter(doc)
+    if err != nil {
+        panic(err)
+    }
+    ```
+  </Step>
+
+  <Step title="Find the matching route">
+    Call `FindRoute` with the incoming request. It returns the matched `*routers.Route`, extracted path parameters, and any error.
+
+    ```go
+    httpReq, _ := http.NewRequest(http.MethodGet, "/items/42", nil)
+
+    route, pathParams, err := router.FindRoute(httpReq)
+    if err != nil {
+        // routers.ErrPathNotFound or routers.ErrMethodNotAllowed
+        panic(err)
+    }
+    ```
+  </Step>
+
+  <Step title="Validate the request">
+    Construct a `RequestValidationInput` and call `ValidateRequest`. Errors are returned when the request body or parameters do not match the operation's schema.
+
+    ```go
+    requestValidationInput := &openapi3filter.RequestValidationInput{
+        Request:    httpReq,
+        PathParams: pathParams,
+        Route:      route,
+    }
+    if err = openapi3filter.ValidateRequest(ctx, requestValidationInput); err != nil {
+        panic(err)
+    }
+    ```
+  </Step>
+
+  <Step title="Handle the request and validate the response">
+    After your handler produces a response, wrap it in a `ResponseValidationInput` and call `ValidateResponse`.
+
+    ```go
+    responseHeaders := http.Header{"Content-Type": []string{"application/json"}}
+    responseCode := 200
+    responseBody := []byte(`{"id": 42, "name": "Widget"}`)
+
+    responseValidationInput := &openapi3filter.ResponseValidationInput{
+        RequestValidationInput: requestValidationInput,
+        Status:                 responseCode,
+        Header:                 responseHeaders,
+    }
+    responseValidationInput.SetBodyBytes(responseBody)
+
+    if err = openapi3filter.ValidateResponse(ctx, responseValidationInput); err != nil {
+        panic(err)
+    }
+    ```
+  </Step>
+</Steps>
+
+## Full standalone example
+
+The following is the complete, runnable example from the kin-openapi README:
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "net/http"
+
+    "github.com/getkin/kin-openapi/openapi3"
+    "github.com/getkin/kin-openapi/openapi3filter"
+    "github.com/getkin/kin-openapi/routers/gorillamux"
+)
+
+func main() {
+    ctx := context.Background()
+    loader := &openapi3.Loader{Context: ctx, IsExternalRefsAllowed: true}
+    doc, _ := loader.LoadFromFile(".../My-OpenAPIv3-API.yml")
+    // Validate document
+    _ = doc.Validate(ctx)
+    router, _ := gorillamux.NewRouter(doc)
+    httpReq, _ := http.NewRequest(http.MethodGet, "/items", nil)
+
+    // Find route
+    route, pathParams, _ := router.FindRoute(httpReq)
+
+    // Validate request
+    requestValidationInput := &openapi3filter.RequestValidationInput{
+        Request:    httpReq,
+        PathParams: pathParams,
+        Route:      route,
+    }
+    _ = openapi3filter.ValidateRequest(ctx, requestValidationInput)
+
+    // Handle that request
+    // --> YOUR CODE GOES HERE <--
+    responseHeaders := http.Header{"Content-Type": []string{"application/json"}}
+    responseCode := 200
+    responseBody := []byte(`{}`)
+
+    // Validate response
+    responseValidationInput := &openapi3filter.ResponseValidationInput{
+        RequestValidationInput: requestValidationInput,
+        Status:                 responseCode,
+        Header:                 responseHeaders,
+    }
+    responseValidationInput.SetBodyBytes(responseBody)
+    _ = openapi3filter.ValidateResponse(ctx, responseValidationInput)
+
+    fmt.Println("done")
+}
+```
+
+## RequestValidationInput fields
+
+| Field          | Type                          | Description                                                   |
+|----------------|-------------------------------|---------------------------------------------------------------|
+| `Request`      | `*http.Request`               | The incoming HTTP request to validate.                        |
+| `PathParams`   | `map[string]string`           | Path parameters extracted by `router.FindRoute`.              |
+| `QueryParams`  | `url.Values`                  | Parsed query parameters (populated automatically if nil).     |
+| `Route`        | `*routers.Route`              | The matched route returned by `router.FindRoute`.             |
+| `Options`      | `*openapi3filter.Options`     | Validation behaviour options (see below).                     |
+| `ParamDecoder` | `ContentParameterDecoder`     | Optional custom decoder for content-typed parameters.         |
+
+## ResponseValidationInput fields
+
+| Field                    | Type                            | Description                                                     |
+|--------------------------|---------------------------------|-----------------------------------------------------------------|
+| `RequestValidationInput` | `*RequestValidationInput`       | The request input used for the corresponding request.           |
+| `Status`                 | `int`                           | The HTTP status code of the response.                           |
+| `Header`                 | `http.Header`                   | Response headers.                                               |
+| `Body`                   | `io.ReadCloser`                 | Response body reader. Use `SetBodyBytes` for convenience.       |
+| `Options`                | `*openapi3filter.Options`       | Validation behaviour options (see below).                       |
+
+Call `SetBodyBytes(data []byte)` to set the body from a byte slice instead of supplying a reader directly:
+
+```go
+responseValidationInput.SetBodyBytes([]byte(`{"ok": true}`))
+```
+
+## Validation options
+
+`openapi3filter.Options` controls the behaviour of both `ValidateRequest` and `ValidateResponse`:
+
+```go
+options := &openapi3filter.Options{
+    // Skip request body validation
+    ExcludeRequestBody: false,
+
+    // Skip query parameter validation
+    ExcludeRequestQueryParams: false,
+
+    // Skip response body validation
+    ExcludeResponseBody: false,
+
+    // Skip read-only field checks in requests
+    ExcludeReadOnlyValidations: false,
+
+    // Skip write-only field checks in responses
+    ExcludeWriteOnlyValidations: false,
+
+    // Return an error for response status codes not in the spec
+    IncludeResponseStatus: false,
+
+    // Collect all errors instead of stopping at the first
+    MultiError: false,
+
+    // Do not fill in default parameter values on the request
+    SkipSettingDefaults: false,
+
+    // Reject requests whose body is present but not defined in the spec
+    RejectWhenRequestBodyNotSpecified: false,
+
+    // Function to validate security requirements (see below)
+    AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
+}
+```
+
+### Authentication
+
+When a spec defines security schemes, `ValidateRequest` calls `Options.AuthenticationFunc` to check credentials. If `AuthenticationFunc` is nil, validation returns `ErrAuthenticationServiceMissing`.
+
+Use `NoopAuthenticationFunc` to skip authentication checks during development or testing:
+
+```go
+options := &openapi3filter.Options{
+    AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
+}
+```
+
+Provide your own function to enforce real auth rules:
+
+```go
+options := &openapi3filter.Options{
+    AuthenticationFunc: func(ctx context.Context, ai *openapi3filter.AuthenticationInput) error {
+        // inspect ai.SecuritySchemeName, ai.SecurityScheme, and the request
+        return nil // or an error
+    },
+}
+```
+
+## HTTP middleware
+
+For servers that need continuous validation of every request and response, use `openapi3filter.NewValidator` to create an `http.Handler` middleware:
+
+```go
+import (
+    "net/http"
+
+    "github.com/getkin/kin-openapi/openapi3filter"
+    "github.com/getkin/kin-openapi/routers/gorillamux"
+)
+
+router, _ := gorillamux.NewRouter(doc)
+
+validator := openapi3filter.NewValidator(
+    router,
+    openapi3filter.Strict(true),      // send 500 on invalid response instead of just logging
+    openapi3filter.OnErr(myErrFunc),   // custom error response writer
+    openapi3filter.OnLog(myLogFunc),   // custom logger
+    openapi3filter.ValidationOptions(openapi3filter.Options{
+        AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
+    }),
+)
+
+// Wrap your existing handler
+http.ListenAndServe(":8080", validator.Middleware(myHandler))
+```
+
+In `Strict` mode the response is buffered and only flushed to the client after the response passes validation. If validation fails, a `500 Internal Server Error` is returned instead and the original response is discarded. Without `Strict` mode, the response is streamed to the client and validation errors are only logged.

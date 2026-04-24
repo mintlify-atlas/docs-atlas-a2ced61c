@@ -1,0 +1,258 @@
+---
+title: "kin-openapi changelog: breaking API changes by version"
+description: "Track of breaking changes by version for kin-openapi, covering type renames, field changes, and removed APIs across minor releases."
+---
+
+kin-openapi is a pre-1.0 library, and its maintainers reserve the right to make breaking API changes in minor releases. Patch releases do not introduce breaking changes. When upgrading, check the version range you are crossing below and update your code accordingly. For the full release history including non-breaking changes and bug fixes, see the [GitHub releases page](https://github.com/getkin/kin-openapi/releases).
+
+<AccordionGroup>
+
+<Accordion title="v0.136.0">
+
+**`Schema.ExclusiveMin` and `Schema.ExclusiveMax` field type change**
+
+Both fields changed from `bool` to the new union type `ExclusiveBound`, which holds either a `*bool` (for OpenAPI 3.0 semantics) or a `*float64` (for OpenAPI 3.1 semantics).
+
+**`Schema.PrefixItems` field type change**
+
+`Schema.PrefixItems` changed from `[]*SchemaRef` to `SchemaRefs`.
+
+**`Schema.UnevaluatedItems` and `Schema.UnevaluatedProperties` field type change**
+
+Both fields changed from `*SchemaRef` to the new union type `BoolSchema`, which accepts either a boolean or a schema object.
+
+</Accordion>
+
+<Accordion title="v0.135.0">
+
+**`MediaType.Encoding` field type change**
+
+`openapi3.MediaType.Encoding` changed from `map[string]*Encoding` to the named type `Encodings`.
+
+**`Server.Variables` field type change**
+
+`openapi3.Server.Variables` changed from `map[string]*ServerVariable` to the named type `ServerVariables`.
+
+</Accordion>
+
+<Accordion title="v0.134.0">
+
+**`Location` gained new fields**
+
+`openapi3.Location` gained `File` and `Name` fields (both `string`), replacing the previous `int`-only struct layout.
+
+**`Origin.Sequences` field added**
+
+`openapi3.Origin` gained a `Sequences` field of type `map[string][]Location`, extending the previous `map[string]Location`-only struct. This records per-item positions for sequence-valued fields such as `enum`, `required`, and `servers`.
+
+</Accordion>
+
+<Accordion title="v0.131.0">
+
+**`ZipFileBodyDecoder` no longer auto-registered**
+
+`openapi3filter.ZipFileBodyDecoder` is no longer registered by default via `RegisterBodyDecoder`. If your application validates `application/zip` request or response bodies, you must now register the decoder explicitly.
+
+</Accordion>
+
+<Accordion title="v0.129.0">
+
+**`Discriminator.Mapping` and `OAuthFlow.Scopes` field type change**
+
+`openapi3.Discriminator.Mapping` and `openapi3.OAuthFlow.Scopes` changed from `map[string]string` to the new named type `StringMap`.
+
+</Accordion>
+
+<Accordion title="v0.127.0">
+
+**`gorilla/mux` dependency downgraded**
+
+The `github.com/gorilla/mux` dependency was downgraded from `v1.8.1` to `v1.8.0`.
+
+</Accordion>
+
+<Accordion title="v0.126.0">
+
+**`CircularReferenceError` and `CircularReferenceCounter` removed**
+
+`openapi3.CircularReferenceError` and `openapi3.CircularReferenceCounter` are removed. The loader now implements reference backtracking, so circular references are handled automatically without error.
+
+**`InternalizeRefs` refNameResolver signature change**
+
+`InternalizeRefs` now takes a `refNameResolver` with access to `*openapi3.T` and additional properties of the reference being resolved. The `DefaultRefNameResolver` has been updated to produce names less likely to collide, so internalized specs may differ slightly from before.
+
+**`Format` and `FormatCallback` removed**
+
+`openapi3.Format` and `openapi3.FormatCallback` are removed. The type of `openapi3.SchemaStringFormats` has also changed.
+
+</Accordion>
+
+<Accordion title="v0.125.0">
+
+**`ErrFunc` and `LogFunc` signature change**
+
+`openapi3filter.ErrFunc` and `openapi3filter.LogFunc` now take the validated request's `context.Context` as their first argument.
+
+</Accordion>
+
+<Accordion title="v0.124.0">
+
+**`Schema.Type` and `Parameter.Type` changed to `*Type`**
+
+`openapi3.Schema.Type` and `openapi2.Parameter.Type` changed from `string` to the pointer type `*Type`. The `Type` type has methods: `Includes`, `Is`, `Permits`, and `Slice`. Direct string comparison no longer compiles.
+
+</Accordion>
+
+<Accordion title="v0.122.0">
+
+**`Paths` and `Responses` are now pointers**
+
+The `Paths` field of `openapi3.T` and the `Responses` field of `openapi3.Operation` are now pointers.
+
+**`Paths`, `Callback`, and `Responses` changed from maps to structs**
+
+All three types changed from bare `map` types to structs with an `Extensions` field and the methods `Set`, `Value`, `Len`, `Map`, and `New*`. Direct map indexing no longer compiles.
+
+**`Responses.Get` renamed to `Responses.Status`**
+
+`(openapi3.Responses).Get(int)` was renamed to `(*openapi3.Responses).Status(int)`.
+
+</Accordion>
+
+<Accordion title="v0.121.0">
+
+**`openapi3.RequestBodies` introduced**
+
+`openapi3.RequestBodies` (an alias for `map[string]*openapi3.RequestBodyRef`) was introduced and is now used for `openapi3.Components.RequestBodies` in place of the `openapi3.Responses` type.
+
+</Accordion>
+
+<Accordion title="v0.116.0">
+
+**`openapi3filter.DefaultOptions` removed**
+
+`openapi3filter.DefaultOptions` was dropped. Construct an `&openapi3filter.Options{}` literal directly instead.
+
+</Accordion>
+
+<Accordion title="v0.113.0">
+
+**`email` string format removed by default**
+
+The built-in `email` format validator is no longer registered automatically. To validate email formats, call:
+
+```go
+openapi3.DefineStringFormat("email", openapi3.FormatOfStringForEmail)
+```
+
+**`T.Components` is now a pointer**
+
+`openapi3.T.Components` changed from a value type to `*Components`.
+
+**`AdditionalProperties` field restructured**
+
+`openapi3.Schema.AdditionalProperties` (formerly `*SchemaRef`) and `openapi3.Schema.AdditionalPropertiesAllowed` (formerly `*bool`) are replaced by a single struct field `openapi3.Schema.AdditionalProperties` with sub-fields `.Schema` and `.Has`.
+
+**`ExtensionProps` replaced by `map[string]any`**
+
+`openapi3.ExtensionProps` is now just `map[string]any`. Extensions are accessed through the `Extensions` field directly.
+
+</Accordion>
+
+<Accordion title="v0.112.0">
+
+**`ValidationOptions` fields unexported**
+
+Three fields of `openapi3.ValidationOptions` were unexported:
+- `ExamplesValidationDisabled`
+- `SchemaFormatValidationEnabled`
+- `SchemaPatternValidationDisabled`
+
+Use the corresponding `ValidationOption` functions to configure these instead.
+
+</Accordion>
+
+<Accordion title="v0.111.0">
+
+**`Validate` signature change**
+
+All `Validate(ctx context.Context) error` methods changed to `Validate(ctx context.Context, opts ...ValidationOption) error`. Pass options directly rather than embedding them in the context.
+
+**`WithValidationOptions` signature change**
+
+`openapi3.WithValidationOptions(ctx, *ValidationOptions)` changed to `openapi3.WithValidationOptions(ctx, ...ValidationOption)`.
+
+</Accordion>
+
+<Accordion title="v0.101.0">
+
+**`SchemaFormatValidationDisabled` removed**
+
+The global `openapi3.SchemaFormatValidationDisabled` was removed. To enable format validation, pass the option to `Validate`:
+
+```go
+doc.Validate(ctx, openapi3.EnableSchemaFormatValidation())
+```
+
+The default behaviour changed to _not_ validate formats, matching the OpenAPI specification's guidance that `format` is an open value.
+
+</Accordion>
+
+<Accordion title="v0.84.0">
+
+**`NewSchemaRefForValue` signature change**
+
+`openapi3gen.NewSchemaRefForValue` no longer returns the `SchemaRefs` map as a second return value. The map is still accessible via the `(*Generator).SchemaRefs` field. The function now takes an additional `openapi3.Schemas` argument (typically `doc.Components.Schemas`) that is written to for cycle handling.
+
+</Accordion>
+
+<Accordion title="v0.61.0 — The rename wave">
+
+A large set of types and functions were renamed to follow Go idioms (`T` instead of `Swagger`, shorter loader methods):
+
+| Old name | New name |
+|----------|----------|
+| `openapi2.Swagger` | `openapi2.T` |
+| `openapi2conv.FromV3Swagger` | `openapi2conv.FromV3` |
+| `openapi2conv.ToV3Swagger` | `openapi2conv.ToV3` |
+| `openapi3.LoadSwaggerFromData` | `openapi3.LoadFromData` |
+| `openapi3.LoadSwaggerFromDataWithPath` | `openapi3.LoadFromDataWithPath` |
+| `openapi3.LoadSwaggerFromFile` | `openapi3.LoadFromFile` |
+| `openapi3.LoadSwaggerFromURI` | `openapi3.LoadFromURI` |
+| `openapi3.NewSwaggerLoader` | `openapi3.NewLoader` |
+| `openapi3.Swagger` | `openapi3.T` |
+| `openapi3.SwaggerLoader` | `openapi3.Loader` |
+| `openapi3filter.ValidationHandler.SwaggerFile` | `openapi3filter.ValidationHandler.File` |
+| `routers.Route.Swagger` | `routers.Route.Spec` |
+
+</Accordion>
+
+<Accordion title="v0.51.0">
+
+**Route types moved to `routers` package**
+
+`openapi3filter.Route` moved to `routers.Route` and `Route.Handler` was dropped. `openapi3filter.RouteError`, `ErrPathNotFound`, and `ErrMethodNotAllowed` also moved to the `routers` package as `RouteError` values.
+
+**`FindRoute` signature change**
+
+`Router.FindRoute(...)` previously took multiple arguments; it now takes only a single `*http.Request`.
+
+**Legacy router moved**
+
+`getkin/kin-openapi/openapi3filter.Router` moved to `getkin/kin-openapi/routers/legacy`. The old `openapi3filter.NewRouter()` and its helper methods (`WithSwaggerFromFile`, `WithSwagger`, `AddSwaggerFromFile`, `AddSwagger`) are replaced by `<router package>.NewRouter(*openapi3.T)`.
+
+<Note>
+After v0.51.0, the caller is responsible for ensuring the document is valid before passing it to `NewRouter`. The router no longer calls `Validate` internally.
+</Note>
+
+</Accordion>
+
+<Accordion title="v0.47.0">
+
+**`LoadSwaggerFromURIFunc` removed**
+
+The field `(*openapi3.SwaggerLoader).LoadSwaggerFromURIFunc` of type `func(*openapi3.SwaggerLoader, *url.URL) (*openapi3.Swagger, error)` was removed following the addition of `(*openapi3.SwaggerLoader).ReadFromURIFunc` of type `func(*openapi3.SwaggerLoader, *url.URL) ([]byte, error)`.
+
+</Accordion>
+
+</AccordionGroup>

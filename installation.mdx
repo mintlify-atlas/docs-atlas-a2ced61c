@@ -1,0 +1,94 @@
+---
+title: "Install kin-openapi and configure Go module imports"
+description: "Add kin-openapi to your Go module, meet the Go version requirement, import the packages you need, and optionally install the CLI validation tool."
+---
+
+kin-openapi is a standard Go module. You add it to your project with a single `go get` command and import only the packages your application uses. No code generation step or build plugin is required.
+
+<Steps>
+  <Step title="Meet the Go version requirement">
+    kin-openapi requires **Go 1.26.2 or later**. Check your installed version:
+
+    ```bash
+    go version
+    ```
+
+    If you need to upgrade, download the latest release from [go.dev/dl](https://go.dev/dl/).
+  </Step>
+
+  <Step title="Add kin-openapi to your module">
+    Run the following command in your module root (the directory containing your `go.mod` file):
+
+    ```bash
+    go get github.com/getkin/kin-openapi@latest
+    ```
+
+    This adds `github.com/getkin/kin-openapi` to your `go.mod` and downloads the module and its dependencies.
+  </Step>
+
+  <Step title="Import the packages you need">
+    Import only the packages your code uses. The library is split into focused packages so you can keep your dependency surface small.
+
+    <CodeGroup>
+
+    ```go openapi3 — load and validate OpenAPI 3.x docs
+    import "github.com/getkin/kin-openapi/openapi3"
+    ```
+
+    ```go openapi2 — parse OpenAPI 2.0 (Swagger) docs
+    import "github.com/getkin/kin-openapi/openapi2"
+    ```
+
+    ```go openapi2conv — convert Swagger 2.0 to OpenAPI 3.0
+    import "github.com/getkin/kin-openapi/openapi2conv"
+    ```
+
+    ```go openapi3filter — validate HTTP requests and responses
+    import "github.com/getkin/kin-openapi/openapi3filter"
+    ```
+
+    ```go openapi3gen — generate schemas from Go types
+    import "github.com/getkin/kin-openapi/openapi3gen"
+    ```
+
+    ```go routers/gorillamux — route requests to OpenAPI operations
+    import "github.com/getkin/kin-openapi/routers/gorillamux"
+    ```
+
+    ```go routers/legacy — legacy router (backward compatibility)
+    import "github.com/getkin/kin-openapi/routers/legacy"
+    ```
+
+    </CodeGroup>
+
+    Most applications need at minimum `openapi3` (to load and validate a spec) and `routers/gorillamux` + `openapi3filter` (to validate HTTP traffic).
+  </Step>
+</Steps>
+
+## CLI validate tool
+
+kin-openapi ships a command-line tool for validating a local spec file without writing any Go code. Run it directly with `go run`:
+
+```bash
+go run github.com/getkin/kin-openapi/cmd/validate@latest -- <local YAML or JSON file>
+```
+
+Optional flags:
+
+| Flag | Description |
+|---|---|
+| `--circular` | Enable circular reference checks. |
+| `--defaults` | Validate default values against their schemas. |
+| `--examples` | Validate example values against their schemas. |
+| `--ext` | Validate string format extensions. |
+| `--patterns` | Validate string pattern extensions. |
+
+Example:
+
+```bash
+go run github.com/getkin/kin-openapi/cmd/validate@latest --examples -- openapi.yaml
+```
+
+<Note>
+  kin-openapi is released under the [MIT License](https://github.com/getkin/kin-openapi/blob/main/LICENSE). You are free to use it in open-source and commercial projects.
+</Note>

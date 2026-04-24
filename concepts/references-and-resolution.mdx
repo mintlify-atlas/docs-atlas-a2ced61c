@@ -1,0 +1,207 @@
+---
+title: "How $ref resolution works in kin-openapi documents"
+description: "Learn how kin-openapi resolves JSON $ref pointers, handles external references, customizes ref fetching and path joining, and internalizes external refs."
+---
+
+OpenAPI documents frequently use `$ref` to point at reusable components — either within the same file (`#/components/schemas/Pet`) or in external files (`./models/pet.yaml`). The `openapi3.Loader` resolves every `$ref` it encounters during loading, so by the time you receive the `*openapi3.T` document tree, all `Value` fields are fully populated and you can traverse the graph without manually following references.
+
+## The Ref pattern
+
+Every reference-capable object in the `openapi3` package follows the same two-field pattern:
+
+```go
+type SchemaRef struct {
+    Ref   string  // the original $ref string, or "" for inline definitions
+    Value *Schema // the resolved object (always populated after loading)
+}
+```
+
+The same structure is used for all component types:
+
+| Type | Pointed-at type |
+|---|---|
+| `SchemaRef` | `*Schema` |
+| `ParameterRef` | `*Parameter` |
+| `RequestBodyRef` | `*RequestBody` |
+| `ResponseRef` | `*Response` |
+| `HeaderRef` | `*Header` |
+| `SecuritySchemeRef` | `*SecurityScheme` |
+| `CallbackRef` | `*Callback` |
+| `ExampleRef` | `*Example` |
+| `LinkRef` | `*Link` |
+
+After `LoadFromFile` (or any other load method) returns, always read the resolved content from `.Value`:
+
+```go
+doc, _ := loader.LoadFromFile("openapi.yaml")
+
+for _, path := range doc.Paths.InMatchingOrder() {
+    pathItem := doc.Paths.Find(path)
+    if pathItem.Get == nil {
+        continue
+    }
+    for _, paramRef := range pathItem.Get.Parameters {
+        // paramRef.Ref holds the original $ref string (may be empty for inline)
+        // paramRef.Value is always the resolved *Parameter
+        fmt.Println(paramRef.Value.Name, paramRef.Value.In)
+    }
+}
+```
+
+## Internal `$ref` links
+
+Internal references use JSON Pointer fragments (`#/components/schemas/Pet`). The loader resolves these during the initial parse pass — no additional steps are needed. If a `$ref` cannot be resolved, `LoadFromFile` returns an error.
+
+## External `$ref` links
+
+By default, `Loader` **does not** follow `$ref` links that point to other files or URLs. This is a deliberate security default. Enable external refs explicitly:
+
+```go
+loader := openapi3.NewLoader()
+loader.IsExternalRefsAllowed = true
+
+doc, err := loader.LoadFromFile("openapi.yaml")
+```
+
+When `IsExternalRefsAllowed` is `true`, relative file paths are resolved relative to the directory of the root document, and `http://` / `https://` URLs are fetched with `http.DefaultClient`.
+
+<Note>
+If you supply a custom `ReadFromURIFunc`, the loader defers the external-ref access decision to that function. In that case `IsExternalRefsAllowed` is **not** checked automatically — your function is responsible for enforcing any access policy.
+</Note>
+
+## Customizing how URIs are fetched: `ReadFromURIFunc`
+
+The `ReadFromURIFunc` hook lets you intercept every URI read during loading. The function receives the `*Loader` and the resolved `*url.URL` and must return the raw bytes of the resource.
+
+```go
+// ReadFromURIFunc signature
+type ReadFromURIFunc func(loader *Loader, url *url.URL) ([]byte, error)
+```
+
+Return `openapi3.ErrURINotSupported` to fall through to the next reader when chaining multiple functions with `openapi3.ReadFromURIs`:
+
+```go
+loader := openapi3.NewLoader()
+loader.IsExternalRefsAllowed = true
+
+// Chain a custom in-memory store before the default HTTP+file reader.
+inMemory := map[string][]byte{
+    "https://internal/schemas/pet.yaml": petSchemaBytes,
+}
+
+loader.ReadFromURIFunc = openapi3.ReadFromURIs(
+    func(l *openapi3.Loader, u *url.URL) ([]byte, error) {
+        if data, ok := inMemory[u.String()]; ok {
+            return data, nil
+        }
+        return nil, openapi3.ErrURINotSupported
+    },
+    openapi3.DefaultReadFromURI, // fallback: HTTP + local file
+)
+```
+
+The `openapi3` package ships several ready-made `ReadFromURIFunc` values:
+
+| Function | Behaviour |
+|---|---|
+| `openapi3.DefaultReadFromURI` | HTTP/HTTPS + local files, with a simple in-memory cache |
+| `openapi3.ReadFromHTTP(client)` | HTTP/HTTPS only, with a custom `http.Client` |
+| `openapi3.ReadFromFile` | Local files only |
+| `openapi3.URIMapCache(reader)` | Wraps any reader with a map-based cache |
+| `openapi3.ReadFromURIs(readers...)` | Tries each reader in order, stopping on first success |
+
+## Customizing path joining: `JoinFunc`
+
+When the loader resolves a relative `$ref`, it joins the base path with the relative ref path. By default this uses standard filesystem path semantics (`path.Dir` + `path.Join`). If your specs live in a non-filesystem store — such as a git object database or a remote archive — you can override this logic with `JoinFunc`:
+
+```go
+loader := openapi3.NewLoader()
+loader.IsExternalRefsAllowed = true
+
+loader.JoinFunc = func(base *url.URL, rel *url.URL) *url.URL {
+    // Custom joining logic, e.g. for a git-based spec store.
+    result := *base
+    result.Path = customJoin(base.Path, rel.Path)
+    return &result
+}
+```
+
+## Internalizing external refs
+
+After loading a spec with external references you may want to produce a self-contained document where all refs point only into `#/components/`. `InternalizeRefs` does this in-place:
+
+```go
+// InternalizeRefs is a method on *T that moves all external $ref links into
+// doc.Components and rewrites them to internal #/components/... references.
+func (doc *T) InternalizeRefs(ctx context.Context, refNameResolver func(*T, ComponentRef) string)
+```
+
+The `refNameResolver` callback receives the document and each ref, and returns the component name to use. Pass `nil` to use `DefaultRefNameResolver`:
+
+```go
+loader := openapi3.NewLoader()
+loader.IsExternalRefsAllowed = true
+
+doc, err := loader.LoadFromFile("openapi.yaml")
+if err != nil {
+    log.Fatal(err)
+}
+
+// Use the built-in resolver (pass nil), or supply your own function.
+doc.InternalizeRefs(context.Background(), nil)
+
+// doc now has no external $refs.
+```
+
+`DefaultRefNameResolver` derives names by stripping file extensions, trimming common path prefixes with the root document, and replacing characters that are invalid in component identifiers with underscores.
+
+## Checking whether a ref matches a root component
+
+`ReferencesComponentInRootDocument` is useful for code-generation tools that need to determine whether two different `$ref` strings ultimately point at the same component in the root document:
+
+```go
+// ReferencesComponentInRootDocument returns the canonical #/components/... path
+// and true if ref resolves to a component in the root document's Components object.
+func ReferencesComponentInRootDocument(doc *T, ref ComponentRef) (string, bool)
+```
+
+Example — map every 200-response schema to its component name:
+
+```go
+for _, path := range doc.Paths.InMatchingOrder() {
+    pathItem := doc.Paths.Find(path)
+    if pathItem.Get == nil {
+        continue
+    }
+    resp := pathItem.Get.Responses.Status(200)
+    if resp == nil || resp.Value == nil {
+        continue
+    }
+    for ct, media := range resp.Value.Content {
+        name, ok := openapi3.ReferencesComponentInRootDocument(doc, media.Schema)
+        if ok {
+            fmt.Printf("%s %s → %s\n", path, ct, name)
+            // e.g. /records application/json → #/components/schemas/Record
+        }
+    }
+}
+```
+
+## Circular references
+
+<Note>
+Circular `$ref` chains are resolved automatically. The `CircularReferenceError` type and `CircularReferenceCounter` were removed in v0.126.0. The loader uses a backtracking algorithm that safely visits circular graphs without looping infinitely.
+</Note>
+
+You do not need any special handling for circular references:
+
+```go
+loader := openapi3.NewLoader()
+loader.IsExternalRefsAllowed = true
+
+// Loads cleanly even when the spec contains circular $ref chains.
+doc, err := loader.LoadFromFile("spec-with-cycles.yaml")
+if err != nil {
+    log.Fatal(err)
+}
+```

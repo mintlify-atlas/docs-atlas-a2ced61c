@@ -1,0 +1,164 @@
+---
+title: "Internalizing external $ref components into one document"
+description: "Merge all external $ref references into the root document to produce a fully self-contained OpenAPI spec with no external file dependencies."
+---
+
+OpenAPI specs frequently split schemas, parameters, and other components across multiple files and reference them with external `$ref` values like `../shared/schemas/user.yaml`. This works well during authoring, but some downstream tools — code generators, mock servers, documentation renderers — expect a single, self-contained document. `InternalizeRefs` walks the entire spec tree, copies every externally referenced component into the root document's `components` section, and rewrites each `$ref` to a local fragment (`#/components/schemas/...`).
+
+## InternalizeRefs
+
+`InternalizeRefs` is a method on `*openapi3.T` (the loaded document):
+
+```go
+func (doc *T) InternalizeRefs(ctx context.Context, refNameResolver func(*T, ComponentRef) string)
+```
+
+| Parameter | Description |
+|---|---|
+| `ctx` | A `context.Context`, passed through for future extensibility. |
+| `refNameResolver` | A function that maps a component reference to the name it should receive in `#/components/<type>/<name>`. Pass `nil` to use the default resolver (`DefaultRefNameResolver`). |
+
+After the call returns, every `$ref` in `doc` points to a local fragment. The document no longer depends on any external file.
+
+## RefNameResolver and DefaultRefNameResolver
+
+`RefNameResolver` is the type alias for the naming function:
+
+```go
+type RefNameResolver func(doc *T, ref ComponentRef) string
+```
+
+The function must return a **unique** name for every distinct external reference of the same component type. Non-unique names cause one component to silently overwrite another.
+
+`DefaultRefNameResolver` is the built-in implementation. It produces a name by:
+
+1. Checking whether the reference already resolves to a component in the root document — if so, reusing that component's existing name.
+2. Stripping the `#/components/<type>/` prefix from the fragment to shorten the name.
+3. Removing file extensions (`.yaml`, `.json`) so the result is format-agnostic.
+4. Trimming the directory path shared with the root spec file.
+5. Replacing any character not valid in a fixed field name with an underscore.
+
+For example, an external reference `../shared/schemas/user-profile.yaml#/components/schemas/UserProfile` loaded alongside a root spec at `/api/openapi.yaml` might produce the name `shared_schemas_user-profile_UserProfile`.
+
+<Warning>
+`DefaultRefNameResolver` is an injective mapping over a broad but finite subset of the OpenAPI domain. If you load a very large number of external files with deeply nested paths or identically named components across different directories, name collisions are possible. For those cases, provide a custom `RefNameResolver` that encodes a guaranteed-unique key.
+</Warning>
+
+## ComponentRef interface
+
+The `ref ComponentRef` argument passed to `RefNameResolver` exposes three methods:
+
+```go
+type ComponentRef interface {
+    // RefString returns the raw $ref string, e.g. "../schemas/user.yaml#/components/schemas/User"
+    RefString() string
+
+    // RefPath returns the parsed URL of the $ref, useful for path manipulation.
+    RefPath() *url.URL
+
+    // CollectionName returns the component collection this ref belongs to,
+    // e.g. "schemas", "parameters", "responses", "requestBodies", etc.
+    CollectionName() string
+}
+```
+
+## ReferencesComponentInRootDocument
+
+Before or after internalization, you can check whether a given reference already points to a component defined in the root document:
+
+```go
+func ReferencesComponentInRootDocument(doc *T, ref ComponentRef) (name string, found bool)
+```
+
+When `found` is `true`, `name` is the full JSON pointer to the component, e.g. `#/components/schemas/BookRecord`. This is useful in code generators to detect when two separate `$ref` values are actually the same type.
+
+```go
+for _, path := range doc.Paths.InMatchingOrder() {
+    pathItem := doc.Paths.Find(path)
+    for _, content := range pathItem.Get.Responses.Status(200).Value.Content {
+        name, match := openapi3.ReferencesComponentInRootDocument(doc, content.Schema)
+        if match {
+            fmt.Printf("%s -> %s\n", path, name)
+            // e.g. /record -> #/components/schemas/BookRecord
+        }
+    }
+}
+```
+
+## Complete example
+
+<Steps>
+  <Step title="Load a spec with external references">
+    ```go
+    package main
+
+    import (
+        "context"
+        "encoding/json"
+        "fmt"
+        "os"
+
+        "github.com/getkin/kin-openapi/openapi3"
+    )
+
+    func main() {
+        loader := openapi3.NewLoader()
+        loader.IsExternalRefsAllowed = true
+
+        doc, err := loader.LoadFromFile("openapi.yaml")
+        if err != nil {
+            fmt.Fprintln(os.Stderr, "load:", err)
+            os.Exit(1)
+        }
+    ```
+  </Step>
+
+  <Step title="Internalize all external refs">
+    Pass `nil` as the second argument to use the default name resolver:
+
+    ```go
+        doc.InternalizeRefs(context.Background(), nil)
+    ```
+
+    Or supply a custom resolver for full control over component names:
+
+    ```go
+        customResolver := func(doc *openapi3.T, ref openapi3.ComponentRef) string {
+            // Use only the fragment portion (after the '#'), stripping the
+            // "#/components/<type>/" prefix for brevity.
+            frag := ref.RefPath().Fragment
+            parts := strings.SplitN(frag, "/", 4) // ["", "components", "<type>", "Name"]
+            if len(parts) == 4 {
+                return parts[3]
+            }
+            return openapi3.DefaultRefNameResolver(doc, ref)
+        }
+
+        doc.InternalizeRefs(context.Background(), customResolver)
+    ```
+  </Step>
+
+  <Step title="Marshal the self-contained spec">
+    Origin fields are tagged `json:"-"` and are excluded from output. All other fields serialise normally:
+
+    ```go
+        out, err := json.MarshalIndent(doc, "", "  ")
+        if err != nil {
+            fmt.Fprintln(os.Stderr, "marshal:", err)
+            os.Exit(1)
+        }
+
+        if err := os.WriteFile("openapi-bundled.json", out, 0o644); err != nil {
+            fmt.Fprintln(os.Stderr, "write:", err)
+            os.Exit(1)
+        }
+
+        fmt.Println("wrote openapi-bundled.json")
+    }
+    ```
+  </Step>
+</Steps>
+
+<Note>
+`InternalizeRefs` modifies the document in-place. If you need to keep the original document unchanged, deep-copy `doc` before calling `InternalizeRefs`. The library does not provide a built-in deep-copy helper; use a package such as `github.com/mohae/deepcopy`.
+</Note>

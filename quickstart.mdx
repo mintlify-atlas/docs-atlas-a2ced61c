@@ -1,80 +1,145 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Quickstart: load and validate an OpenAPI spec in Go"
+description: "Install kin-openapi, load an OpenAPI document, validate it, and check an incoming HTTP request against the spec — all in under five minutes."
 ---
 
-## Get started in three steps
+This quickstart walks you through the core kin-openapi workflow: installing the library, loading an OpenAPI document, validating the document itself, setting up a router, and validating an incoming HTTP request against your spec.
 
-Get your documentation site running locally and make your first customization.
+<Steps>
+  <Step title="Install kin-openapi">
+    Add kin-openapi to your Go module:
 
-### Step 1: Set up your local environment
+    ```bash
+    go get github.com/getkin/kin-openapi@latest
+    ```
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+    Requires Go 1.26.2 or later. See [Installation](/installation) for full details.
+  </Step>
 
-### Step 2: Deploy your changes
+  <Step title="Load a spec from a file">
+    Use `openapi3.NewLoader()` to create a loader, then call `LoadFromFile` with the path to your OpenAPI YAML or JSON file. The loader resolves all `$ref` references automatically.
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    ```go
+    loader := openapi3.NewLoader()
+    doc, err := loader.LoadFromFile("openapi.yaml")
+    if err != nil {
+        log.Fatal(err)
+    }
+    ```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    `LoadFromFile` accepts both YAML and JSON files. To load from a URL or raw bytes, use `LoadFromURI` or `LoadFromData` instead.
+  </Step>
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+  <Step title="Validate the document">
+    Call `doc.Validate` to check that the loaded document conforms to the OpenAPI specification. Pass the loader's context so that validation options propagate correctly.
 
-### Step 3: Go live
+    ```go
+    ctx := loader.Context
+    if err := doc.Validate(ctx); err != nil {
+        log.Fatal(err)
+    }
+    ```
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    <Note>
+      You must validate the document before passing it to `gorillamux.NewRouter`. The router requires a valid spec.
+    </Note>
+  </Step>
 
-## Next steps
+  <Step title="Create a router">
+    Create a router from the validated document. The router maps incoming `http.Request` objects to their matching OpenAPI operation and extracts path parameters.
 
-Now that you have your docs running, explore these key features:
+    ```go
+    router, err := gorillamux.NewRouter(doc)
+    if err != nil {
+        log.Fatal(err)
+    }
+    ```
+  </Step>
 
-<CardGroup cols={2}>
+  <Step title="Validate an HTTP request">
+    Find the route matching the incoming request, then call `openapi3filter.ValidateRequest` to check the request against the operation's parameter and body requirements.
 
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
+    ```go
+    httpReq, _ := http.NewRequest(http.MethodGet, "/items", nil)
 
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
+    route, pathParams, err := router.FindRoute(httpReq)
+    if err != nil {
+        log.Fatal(err)
+    }
 
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
+    requestInput := &openapi3filter.RequestValidationInput{
+        Request:    httpReq,
+        PathParams: pathParams,
+        Route:      route,
+    }
+    if err := openapi3filter.ValidateRequest(ctx, requestInput); err != nil {
+        log.Fatal(err)
+    }
+    ```
+  </Step>
+</Steps>
 
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
+## Complete example
 
-</CardGroup>
+The following program combines all five steps. Copy it into a `main.go` file alongside an `openapi.yaml` spec and run it with `go run main.go`.
 
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/http"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
+)
+
+func main() {
+	// Step 1: load the spec
+	loader := openapi3.NewLoader()
+	doc, err := loader.LoadFromFile("openapi.yaml")
+	if err != nil {
+		log.Fatalf("load spec: %v", err)
+	}
+
+	// Step 2: validate the document
+	ctx := context.Background()
+	if err := doc.Validate(ctx); err != nil {
+		log.Fatalf("invalid spec: %v", err)
+	}
+
+	// Step 3: create a router
+	router, err := gorillamux.NewRouter(doc)
+	if err != nil {
+		log.Fatalf("create router: %v", err)
+	}
+
+	// Step 4: build a request to validate
+	httpReq, _ := http.NewRequest(http.MethodGet, "/items", nil)
+
+	// Step 5: find the matching route
+	route, pathParams, err := router.FindRoute(httpReq)
+	if err != nil {
+		log.Fatalf("find route: %v", err)
+	}
+
+	// Step 6: validate the request
+	requestInput := &openapi3filter.RequestValidationInput{
+		Request:    httpReq,
+		PathParams: pathParams,
+		Route:      route,
+	}
+	if err := openapi3filter.ValidateRequest(ctx, requestInput); err != nil {
+		log.Fatalf("invalid request: %v", err)
+	}
+
+	fmt.Println("Request is valid.")
+}
+```
+
+<Tip>
+  To also validate the response your handler returns, construct an `openapi3filter.ResponseValidationInput` that references the `requestInput` above and call `openapi3filter.ValidateResponse`. See [Request & response validation](/guides/request-response-validation) for the full pattern.
+</Tip>

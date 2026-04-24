@@ -1,0 +1,201 @@
+---
+title: "Loading OpenAPI documents from files, URLs, and bytes"
+description: "Learn how to load OpenAPI specifications from local files, remote URLs, raw bytes, and custom sources using the kin-openapi Loader."
+---
+
+The `openapi3.Loader` is the entry point for reading any OpenAPI v3 document. It deserializes the spec from whatever source you provide, resolves all `$ref` pointers, and returns a fully linked `*openapi3.T` document tree ready for validation or inspection. A single `Loader` instance should not be reused concurrently across goroutines, but creating multiple loaders in parallel is safe.
+
+## The Loader struct
+
+`Loader` exposes a small set of fields that control how loading and reference resolution work:
+
+```go
+type Loader struct {
+    // Allow the loader to follow $ref links that point to other files or URLs.
+    // Defaults to false for security — set to true only when you trust the spec.
+    IsExternalRefsAllowed bool
+
+    // Record the source file, line, and column of every OpenAPI element.
+    // Prefer this field over the package-level IncludeOrigin global, which
+    // is not safe for concurrent use.
+    IncludeOrigin bool
+
+    // Override how URIs are fetched. Supply a custom ReadFromURIFunc to load
+    // specs from embed.FS, object storage, git objects, etc.
+    ReadFromURIFunc ReadFromURIFunc
+
+    // Override how relative $ref paths are joined against a base path.
+    // Useful when specs live outside a normal filesystem hierarchy.
+    JoinFunc func(basePath *url.URL, relativePath *url.URL) *url.URL
+
+    // Context used for HTTP requests made during reference resolution.
+    Context context.Context
+}
+```
+
+Use `openapi3.NewLoader()` to create a loader with sensible defaults (`Context` pre-set to `context.Background()`):
+
+```go
+loader := openapi3.NewLoader()
+```
+
+<Note>
+The package-level `openapi3.IncludeOrigin` variable is read by `NewLoader` for backward compatibility, but it is **not safe for concurrent use**. Prefer setting `loader.IncludeOrigin = true` on each individual `Loader` instance instead.
+</Note>
+
+## Load methods
+
+<Tabs>
+  <Tab title="From a file">
+    `LoadFromFile` reads a spec from a local path. The loader sets the root directory automatically so that relative `$ref` links in the same directory tree are resolved correctly.
+
+    ```go
+    loader := openapi3.NewLoader()
+    doc, err := loader.LoadFromFile("openapi.yaml")
+    if err != nil {
+        log.Fatal(err)
+    }
+    ```
+
+    To allow `$ref` links that point to other local files, enable external refs:
+
+    ```go
+    loader := openapi3.NewLoader()
+    loader.IsExternalRefsAllowed = true
+
+    doc, err := loader.LoadFromFile("openapi.yaml")
+    ```
+  </Tab>
+  <Tab title="From a URL">
+    `LoadFromURI` fetches and parses a spec from any URL supported by the default reader (HTTP/HTTPS and `file://`). Pass a `*url.URL` directly:
+
+    ```go
+    import "net/url"
+
+    loader := openapi3.NewLoader()
+    loader.IsExternalRefsAllowed = true
+
+    u, _ := url.Parse("https://example.com/api/openapi.yaml")
+    doc, err := loader.LoadFromURI(u)
+    if err != nil {
+        log.Fatal(err)
+    }
+    ```
+
+    The default HTTP client is `http.DefaultClient`. To use a custom client with timeouts or caching, supply your own `ReadFromURIFunc`:
+
+    ```go
+    import "net/http"
+
+    httpClient := &http.Client{Timeout: 10 * time.Second}
+    loader.ReadFromURIFunc = openapi3.ReadFromHTTP(httpClient)
+    ```
+  </Tab>
+  <Tab title="From bytes">
+    `LoadFromData` parses a spec that is already in memory as a `[]byte`. Because there is no base URL, relative external `$ref` links cannot be resolved — use `LoadFromDataWithPath` if you need them.
+
+    ```go
+    data := []byte(`
+    openapi: "3.0.3"
+    info:
+      title: Example
+      version: "1.0"
+    paths: {}
+    `)
+
+    loader := openapi3.NewLoader()
+    doc, err := loader.LoadFromData(data)
+    if err != nil {
+        log.Fatal(err)
+    }
+    ```
+  </Tab>
+  <Tab title="From bytes with a base URL">
+    `LoadFromDataWithPath` takes a byte slice plus a `*url.URL` that acts as the base location for resolving relative `$ref` links. This is useful when you already have the raw bytes but need reference resolution to work as if the document were loaded from a specific path.
+
+    ```go
+    import "net/url"
+
+    data, _ := os.ReadFile("specs/openapi.yaml")
+
+    loader := openapi3.NewLoader()
+    loader.IsExternalRefsAllowed = true
+
+    base, _ := url.Parse("/abs/path/to/specs/openapi.yaml")
+    doc, err := loader.LoadFromDataWithPath(data, base)
+    if err != nil {
+        log.Fatal(err)
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Loading from an embedded filesystem
+
+Go's `embed.FS` is a common way to bundle specs inside a binary. Because `embed.FS` does not behave like a normal file path, you need to supply a custom `ReadFromURIFunc` that reads from the embedded FS, then pass the spec bytes via `LoadFromDataWithPath` so that relative refs resolve correctly.
+
+```go
+import (
+    "embed"
+    "net/url"
+
+    "github.com/getkin/kin-openapi/openapi3"
+)
+
+//go:embed specs
+var specsFS embed.FS
+
+func loadEmbeddedSpec() (*openapi3.T, error) {
+    loader := openapi3.NewLoader()
+    loader.IsExternalRefsAllowed = true
+
+    // Teach the loader how to read from the embedded FS.
+    loader.ReadFromURIFunc = func(l *openapi3.Loader, u *url.URL) ([]byte, error) {
+        return specsFS.ReadFile(u.Path)
+    }
+
+    data, err := specsFS.ReadFile("specs/openapi.yaml")
+    if err != nil {
+        return nil, err
+    }
+
+    base := &url.URL{Path: "specs/openapi.yaml"}
+    return loader.LoadFromDataWithPath(data, base)
+}
+```
+
+## Tracking source locations
+
+When `IncludeOrigin` is enabled the loader records the file, line, and column for every element in the document. This is useful for linters, diff tools, or editors that need to report precise source positions.
+
+```go
+loader := openapi3.NewLoader()
+loader.IncludeOrigin = true
+
+doc, err := loader.LoadFromFile("openapi.yaml")
+if err != nil {
+    log.Fatal(err)
+}
+
+// Access origin information on any element.
+fmt.Println(doc.Info.Origin.Key.File)   // "openapi.yaml"
+fmt.Println(doc.Info.Origin.Key.Line)   // 2
+fmt.Println(doc.Info.Origin.Key.Column) // 1
+```
+
+Origin data is populated after YAML decoding and is excluded from serialization — marshaling a loaded document back to JSON or YAML will not include it.
+
+## Circular references
+
+The loader resolves circular `$ref` structures automatically using a backtracking algorithm. You do not need to handle `CircularReferenceError` — that type was removed in v0.126.0. Simply load your spec and trust that cycles are handled safely.
+
+```go
+loader := openapi3.NewLoader()
+loader.IsExternalRefsAllowed = true
+
+// Specs with circular $refs load without error.
+doc, err := loader.LoadFromFile("circular-spec.yaml")
+if err != nil {
+    log.Fatal(err)
+}
+```

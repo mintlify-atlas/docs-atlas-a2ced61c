@@ -1,0 +1,325 @@
+---
+title: "Fine-tuning document and request validation options"
+description: "Reference for all ValidationOption functions and filter Options that tune document and request/response validation behaviour in kin-openapi."
+---
+
+kin-openapi exposes two distinct layers of validation configuration. The first controls how the **OpenAPI document itself** is validated when you call `doc.Validate(ctx)` — these are `openapi3.ValidationOption` functions applied at the document level. The second controls how individual **HTTP requests and responses** are validated — these are fields on `openapi3filter.Options` passed through `RequestValidationInput` and `ResponseValidationInput`. Understanding which layer to use prevents subtle bugs where an option applied in the wrong place has no effect.
+
+## Document-level ValidationOptions
+
+`ValidationOption` is a function type that modifies a `ValidationOptions` struct:
+
+```go
+type ValidationOption func(options *ValidationOptions)
+```
+
+Options can be passed directly to `doc.Validate`:
+
+```go
+err := doc.Validate(ctx,
+    openapi3.EnableSchemaFormatValidation(),
+    openapi3.DisableExamplesValidation(),
+)
+```
+
+Or injected into a `context.Context` using `WithValidationOptions` so that they are picked up by any `Validate` call that uses that context:
+
+```go
+ctx = openapi3.WithValidationOptions(ctx,
+    openapi3.EnableSchemaFormatValidation(),
+    openapi3.AllowExtensionsWithRef(),
+)
+err := doc.Validate(ctx)
+```
+
+### Option reference
+
+<AccordionGroup>
+  <Accordion title="EnableSchemaFormatValidation / DisableSchemaFormatValidation">
+    Controls whether the `format` keyword on schemas is validated against known format definitions.
+
+    **Default:** disabled (format validation is off by default, because the OpenAPI spec treats `format` as an open value).
+
+    ```go
+    // Validate formats such as "date-time", "email", "uuid".
+    openapi3.EnableSchemaFormatValidation()
+
+    // Ignore unknown or unregistered format values (the default).
+    openapi3.DisableSchemaFormatValidation()
+    ```
+
+    <Note>
+    Format validation was previously controlled by the now-removed `openapi3.SchemaFormatValidationDisabled` global. Use `EnableSchemaFormatValidation()` / `DisableSchemaFormatValidation()` instead.
+    </Note>
+  </Accordion>
+
+  <Accordion title="EnableSchemaPatternValidation / DisableSchemaPatternValidation">
+    Controls whether the `pattern` keyword is validated using Go's `regexp` engine. Some patterns valid in ECMA-262 (used by JSON Schema) are not valid in Go's RE2-based engine.
+
+    **Default:** enabled (pattern validation is on).
+
+    ```go
+    // Validate patterns using Go's regexp engine (the default).
+    openapi3.EnableSchemaPatternValidation()
+
+    // Skip pattern validation — useful when your spec uses ECMA-262 patterns
+    // that Go's regexp engine cannot compile.
+    openapi3.DisableSchemaPatternValidation()
+    ```
+  </Accordion>
+
+  <Accordion title="EnableSchemaDefaultsValidation / DisableSchemaDefaultsValidation">
+    Controls whether the `default` field on each schema is validated against that schema.
+
+    **Default:** enabled (default values are validated against their schema).
+
+    ```go
+    // Validate that default values conform to their schemas (the default).
+    openapi3.EnableSchemaDefaultsValidation()
+
+    // Skip validation of default values.
+    openapi3.DisableSchemaDefaultsValidation()
+    ```
+  </Accordion>
+
+  <Accordion title="EnableExamplesValidation / DisableExamplesValidation">
+    Controls whether inline `example` / `examples` values in the spec are validated against their schemas.
+
+    **Default:** enabled (example validation is on).
+
+    ```go
+    // Validate all inline examples (the default).
+    openapi3.EnableExamplesValidation()
+
+    // Skip example validation — useful when working with specs that have
+    // illustrative examples that do not strictly conform to the schema.
+    openapi3.DisableExamplesValidation()
+    ```
+  </Accordion>
+
+  <Accordion title="AllowExtraSiblingFields">
+    By default, fields that appear as siblings of a `$ref` object are rejected unless they are extension fields (`x-` prefixed). `AllowExtraSiblingFields` whitelists specific non-extension field names.
+
+    ```go
+    // Allow "description" and "summary" as siblings of $ref.
+    openapi3.AllowExtraSiblingFields("description", "summary")
+    ```
+  </Accordion>
+
+  <Accordion title="AllowExtensionsWithRef / ProhibitExtensionsWithRef">
+    Controls whether extension fields (`x-*`) are allowed as siblings of `$ref`.
+
+    **Default:** extensions are allowed (`AllowExtensionsWithRef`).
+
+    ```go
+    // Allow x-* fields alongside $ref (the default).
+    openapi3.AllowExtensionsWithRef()
+
+    // Reject any x-* field that appears next to a $ref.
+    openapi3.ProhibitExtensionsWithRef()
+    ```
+  </Accordion>
+
+  <Accordion title="IsOpenAPI31OrLater">
+    Enables JSON Schema Draft 2020-12 compliant validation for OpenAPI 3.1 documents. This switches the internal validator to the `jsonschema` library.
+
+    ```go
+    openapi3.IsOpenAPI31OrLater()
+    ```
+  </Accordion>
+
+  <Accordion title="SetRegexCompiler">
+    Replaces the default Go `regexp` engine with a custom implementation for `pattern` validation. Useful for supporting ECMA-262-compatible patterns via a third-party library.
+
+    ```go
+    type RegexCompilerFunc func(expr string) (RegexMatcher, error)
+
+    type RegexMatcher interface {
+        MatchString(s string) bool
+    }
+    ```
+
+    Example using a hypothetical ECMA-262-compatible compiler:
+
+    ```go
+    openapi3.SetRegexCompiler(func(expr string) (openapi3.RegexMatcher, error) {
+        return ecma262.Compile(expr)
+    })
+    ```
+  </Accordion>
+
+  <Accordion title="WithValidationOptions (context injection)">
+    Injects `ValidationOption` values into a `context.Context`. Any subsequent call to `Validate` that uses this context will apply the options automatically.
+
+    ```go
+    ctx = openapi3.WithValidationOptions(ctx,
+        openapi3.EnableSchemaFormatValidation(),
+        openapi3.DisableExamplesValidation(),
+    )
+
+    // doc.Validate picks up options from ctx automatically.
+    err := doc.Validate(ctx)
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Request/response-level Options
+
+`openapi3filter.Options` controls the behaviour of `ValidateRequest` and `ValidateResponse`. Pass an `*Options` value via `RequestValidationInput.Options` or `ResponseValidationInput.Options`.
+
+```go
+opts := &openapi3filter.Options{
+    ExcludeRequestBody:  true,
+    MultiError:          true,
+}
+input := &openapi3filter.RequestValidationInput{
+    Request:    httpReq,
+    PathParams: pathParams,
+    Route:      route,
+    Options:    opts,
+}
+```
+
+### Fields reference
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `ExcludeRequestBody` | `bool` | `false` | Skip validation of the request body entirely. |
+| `ExcludeRequestQueryParams` | `bool` | `false` | Skip validation of query parameters. |
+| `ExcludeResponseBody` | `bool` | `false` | Skip validation of the response body. |
+| `ExcludeReadOnlyValidations` | `bool` | `false` | Ignore `readOnly: true` constraints when validating requests. |
+| `ExcludeWriteOnlyValidations` | `bool` | `false` | Ignore `writeOnly: true` constraints when validating responses. |
+| `IncludeResponseStatus` | `bool` | `false` | Fail if the response status code is not defined in the spec. |
+| `MultiError` | `bool` | `false` | Collect all validation failures and return them as an `openapi3.MultiError` rather than stopping at the first error. |
+| `RejectWhenRequestBodyNotSpecified` | `bool` | `false` | Return an error when a request body is present but not defined in the spec. |
+| `SkipSettingDefaults` | `bool` | `false` | Do not populate missing request fields from schema `default` values. |
+| `AuthenticationFunc` | `AuthenticationFunc` | `nil` | Callback to verify security requirements. A document with security schemes defined will fail validation unless this is set. Use `openapi3filter.NoopAuthenticationFunc` to skip security validation. |
+| `RegexCompiler` | `RegexCompilerFunc` | `nil` | Override the regex engine for pattern matching during request validation. |
+| `SchemaValidationOptions` | `[]SchemaValidationOption` | `nil` | Extra per-validation schema options passed through to the schema validator (e.g. per-call format validators). |
+
+### WithCustomSchemaErrorFunc
+
+Set a custom function for formatting `SchemaError` messages. See [Customizing schema validation error messages](/advanced/custom-error-messages) for details and examples.
+
+```go
+opts := &openapi3filter.Options{}
+opts.WithCustomSchemaErrorFunc(func(err *openapi3.SchemaError) string {
+    return err.Reason // never expose the raw value
+})
+```
+
+## SchemaValidationOption
+
+`SchemaValidationOption` values tune individual schema validation calls. They are most commonly passed via `Options.SchemaValidationOptions` to apply them across all schema validations within a request/response check.
+
+<AccordionGroup>
+  <Accordion title="FailFast">
+    Stop at the first schema error rather than accumulating all failures.
+
+    ```go
+    openapi3.FailFast()
+    ```
+  </Accordion>
+
+  <Accordion title="MultiErrors">
+    Accumulate all schema errors and return them as an `openapi3.MultiError`.
+
+    ```go
+    openapi3.MultiErrors()
+    ```
+  </Accordion>
+
+  <Accordion title="EnableFormatValidation">
+    Enable format validation for this specific schema validation call.
+
+    ```go
+    openapi3.EnableFormatValidation()
+    ```
+  </Accordion>
+
+  <Accordion title="DisablePatternValidation">
+    Skip pattern validation for this specific schema validation call.
+
+    ```go
+    openapi3.DisablePatternValidation()
+    ```
+  </Accordion>
+
+  <Accordion title="DisableReadOnlyValidation / DisableWriteOnlyValidation">
+    Skip `readOnly` or `writeOnly` constraint enforcement for this call.
+
+    ```go
+    openapi3.DisableReadOnlyValidation()
+    openapi3.DisableWriteOnlyValidation()
+    ```
+  </Accordion>
+
+  <Accordion title="SetSchemaErrorMessageCustomizer">
+    Provide a message customizer scoped to schema-level validation. Equivalent to `Options.WithCustomSchemaErrorFunc` but applied at the `SchemaValidationOption` layer.
+
+    ```go
+    openapi3.SetSchemaErrorMessageCustomizer(func(err *openapi3.SchemaError) string {
+        return err.Reason
+    })
+    ```
+  </Accordion>
+
+  <Accordion title="WithStringFormatValidator / WithNumberFormatValidator / WithIntegerFormatValidator">
+    Register per-call format validators that are checked before the global `SchemaStringFormats` / `SchemaNumberFormats` / `SchemaIntegerFormats` maps. This allows different validations for the same format name across different specs or requests.
+
+    ```go
+    openapi3.WithStringFormatValidator("custom-id", func(v string) error {
+        if !isValidCustomID(v) {
+            return errors.New("invalid custom-id format")
+        }
+        return nil
+    })
+    ```
+  </Accordion>
+
+  <Accordion title="DefaultsSet">
+    Register a callback that is invoked once if validation sets any default values from the schema. Useful for triggering post-processing when defaults are applied.
+
+    ```go
+    openapi3.DefaultsSet(func() {
+        log.Println("defaults were applied to the request")
+    })
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Putting it all together
+
+```go
+ctx := context.Background()
+
+// Document-level: strict format and pattern validation, no example checking.
+ctx = openapi3.WithValidationOptions(ctx,
+    openapi3.EnableSchemaFormatValidation(),
+    openapi3.DisableExamplesValidation(),
+)
+
+loader := openapi3.NewLoader()
+doc, _ := loader.LoadFromFile("openapi.yaml")
+_ = doc.Validate(ctx)
+
+router, _ := gorillamux.NewRouter(doc)
+route, pathParams, _ := router.FindRoute(httpReq)
+
+// Request-level: collect all errors, skip body, customise messages.
+opts := &openapi3filter.Options{
+    MultiError:         true,
+    ExcludeRequestBody: false,
+    AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
+}
+opts.WithCustomSchemaErrorFunc(func(err *openapi3.SchemaError) string {
+    return err.Reason
+})
+
+err := openapi3filter.ValidateRequest(ctx, &openapi3filter.RequestValidationInput{
+    Request:    httpReq,
+    PathParams: pathParams,
+    Route:      route,
+    Options:    opts,
+})
+```

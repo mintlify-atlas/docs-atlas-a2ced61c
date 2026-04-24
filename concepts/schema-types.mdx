@@ -1,0 +1,333 @@
+---
+title: "OpenAPI schema types and Go data structures in openapi3"
+description: "Understand the Go types in the openapi3 package that represent OpenAPI document elements, from the root T type to schemas, paths, and components."
+---
+
+The `openapi3` package maps every object in the OpenAPI specification to a concrete Go type. After loading a document with `openapi3.Loader`, you work directly with these structs to inspect paths, operations, schemas, and components. Understanding the type hierarchy makes it straightforward to navigate any part of the document tree.
+
+## The root document: `openapi3.T`
+
+`openapi3.T` is the root of a loaded OpenAPI v3 document. It corresponds to the [OpenAPI Object](https://github.com/OAI/OpenAPI-Specification/blob/main/versions/3.0.3.md#openapi-object) and holds top-level fields such as `Info`, `Paths`, `Components`, `Servers`, and `Tags`.
+
+```go
+type T struct {
+    OpenAPI      string               // e.g. "3.0.3" or "3.1.0"
+    Info         *Info                // required: title, version, etc.
+    Paths        *Paths               // route definitions
+    Components   *Components          // reusable schemas, parameters, responses, …
+    Servers      Servers
+    Tags         Tags
+    Security     SecurityRequirements
+    ExternalDocs *ExternalDocs
+    Webhooks     map[string]*PathItem // OpenAPI >=3.1 only
+    Extensions   map[string]any
+}
+```
+
+Helper methods let you check the spec version at runtime:
+
+```go
+loader := openapi3.NewLoader()
+doc, _ := loader.LoadFromFile("openapi.yaml")
+
+if doc.IsOpenAPI30() {
+    fmt.Println("OpenAPI 3.0.x")
+}
+if doc.IsOpenAPI31OrLater() {
+    fmt.Println("OpenAPI 3.1+")
+}
+```
+
+## Paths and operations
+
+`doc.Paths` is a `*openapi3.Paths` struct (not a plain map). Use `Find` to look up a path item by its template string, or `InMatchingOrder` to iterate paths in a stable order:
+
+```go
+// Look up a single path item.
+pathItem := doc.Paths.Find("/items")
+if pathItem == nil {
+    log.Fatal("path /items not found")
+}
+
+// Iterate all paths in a deterministic order.
+for _, path := range doc.Paths.InMatchingOrder() {
+    item := doc.Paths.Find(path)
+    fmt.Println(path, item.Summary)
+}
+```
+
+Each `PathItem` holds one `*Operation` field per HTTP method:
+
+```go
+type PathItem struct {
+    Get     *Operation
+    Post    *Operation
+    Put     *Operation
+    Patch   *Operation
+    Delete  *Operation
+    Head    *Operation
+    Options *Operation
+    Trace   *Operation
+    Connect *Operation
+
+    Parameters Parameters  // shared across all methods on this path
+    Servers    Servers
+    Summary    string
+    Description string
+    Ref        string
+}
+```
+
+Accessing a specific operation:
+
+```go
+pathItem := doc.Paths.Find("/items")
+
+if op := pathItem.Get; op != nil {
+    fmt.Println("GET /items:", op.Summary)
+    fmt.Println("Operation ID:", op.OperationID)
+}
+
+if op := pathItem.Post; op != nil {
+    // Inspect request body
+    if rb := op.RequestBody; rb != nil && rb.Value != nil {
+        for contentType, media := range rb.Value.Content {
+            fmt.Println("Content-Type:", contentType)
+            if media.Schema != nil && media.Schema.Value != nil {
+                fmt.Println("Schema type:", media.Schema.Value.Type)
+            }
+        }
+    }
+}
+```
+
+`Operation` contains the full set of operation-level fields:
+
+```go
+type Operation struct {
+    OperationID  string
+    Summary      string
+    Description  string
+    Tags         []string
+    Parameters   Parameters         // []*ParameterRef
+    RequestBody  *RequestBodyRef
+    Responses    *Responses
+    Security     *SecurityRequirements
+    Servers      *Servers
+    Deprecated   bool
+    ExternalDocs *ExternalDocs
+    Callbacks    map[string]*CallbackRef
+    Extensions   map[string]any
+}
+```
+
+## Parameters and request bodies
+
+`Parameter` models a single query, path, header, or cookie parameter:
+
+```go
+type Parameter struct {
+    Name        string      // required
+    In          string      // "query", "path", "header", "cookie"
+    Description string
+    Required    bool
+    Deprecated  bool
+    Schema      *SchemaRef
+    // … content, style, explode, etc.
+}
+```
+
+`RequestBody` describes an operation's request payload:
+
+```go
+type RequestBody struct {
+    Description string
+    Required    bool
+    Content     Content  // map[string]*MediaType, keyed by content-type
+    Extensions  map[string]any
+}
+```
+
+## Responses
+
+`Responses` is accessed via status code:
+
+```go
+// Get the 200 response for an operation.
+resp := pathItem.Get.Responses.Status(200)
+if resp != nil && resp.Value != nil {
+    for ct, media := range resp.Value.Content {
+        fmt.Printf("  %s schema: %v\n", ct, media.Schema)
+    }
+}
+```
+
+`Response` holds the description, headers, and content map for a single status code:
+
+```go
+type Response struct {
+    Description *string
+    Headers     Headers   // map[string]*HeaderRef
+    Content     Content   // map[string]*MediaType
+    Links       Links     // map[string]*LinkRef
+    Extensions  map[string]any
+}
+```
+
+## Reusable components: `openapi3.Components`
+
+`Components` is a container for all reusable objects defined under `#/components/`:
+
+```go
+type Components struct {
+    Schemas         Schemas          // map[string]*SchemaRef
+    Parameters      ParametersMap    // map[string]*ParameterRef
+    Headers         Headers          // map[string]*HeaderRef
+    RequestBodies   RequestBodies    // map[string]*RequestBodyRef
+    Responses       ResponseBodies   // map[string]*ResponseRef
+    SecuritySchemes SecuritySchemes  // map[string]*SecuritySchemeRef
+    Examples        Examples         // map[string]*ExampleRef
+    Links           Links            // map[string]*LinkRef
+    Callbacks       Callbacks        // map[string]*CallbackRef
+}
+```
+
+Accessing a named schema from components:
+
+```go
+if doc.Components != nil {
+    if ref, ok := doc.Components.Schemas["Pet"]; ok && ref.Value != nil {
+        schema := ref.Value
+        fmt.Println("Pet schema type:", schema.Type)
+    }
+}
+```
+
+## Schemas: `openapi3.Schema` and `openapi3.SchemaRef`
+
+`SchemaRef` is the most frequently encountered type in a loaded document. It can hold either a `$ref` string pointing to another schema, an inline `*Schema` value, or both after resolution:
+
+```go
+type SchemaRef struct {
+    Ref   string   // the original $ref string, e.g. "#/components/schemas/Pet"
+    Value *Schema  // resolved schema (always set after loading)
+}
+```
+
+Always access the resolved schema through `.Value`:
+
+```go
+schemaRef := pathItem.Get.Responses.Status(200).Value.Content["application/json"].Schema
+if schemaRef != nil && schemaRef.Value != nil {
+    schema := schemaRef.Value
+    fmt.Println(schema.Description)
+}
+```
+
+### The `*Types` type
+
+`Schema.Type` is a `*openapi3.Types` (a `[]string` under the hood) rather than a plain `string`. This supports OpenAPI 3.1's multi-type syntax (`["string", "null"]`) while staying backward-compatible with 3.0's single-type strings.
+
+**Type constants:**
+
+| Constant | Value |
+|---|---|
+| `openapi3.TypeArray` | `"array"` |
+| `openapi3.TypeBoolean` | `"boolean"` |
+| `openapi3.TypeInteger` | `"integer"` |
+| `openapi3.TypeNumber` | `"number"` |
+| `openapi3.TypeObject` | `"object"` |
+| `openapi3.TypeString` | `"string"` |
+| `openapi3.TypeNull` | `"null"` |
+
+**Methods on `*Types`:**
+
+```go
+schema := schemaRef.Value
+
+// Is: exact match against a single-type schema (OpenAPI 3.0 style).
+if schema.Type.Is(openapi3.TypeString) {
+    fmt.Println("string schema")
+}
+
+// Includes: membership check, works with multi-type arrays (OpenAPI 3.1).
+if schema.Type.Includes(openapi3.TypeNull) {
+    fmt.Println("nullable in 3.1 style")
+}
+
+// Permits: like Includes but a nil *Types permits every type.
+if schema.Type.Permits(openapi3.TypeObject) {
+    fmt.Println("object is allowed")
+}
+
+// Slice: return the underlying []string.
+for _, t := range schema.Type.Slice() {
+    fmt.Println("type:", t)
+}
+```
+
+<AccordionGroup>
+  <Accordion title="Complete list of Schema fields">
+    `openapi3.Schema` mirrors the full [JSON Schema / OpenAPI Schema Object](https://github.com/OAI/OpenAPI-Specification/blob/main/versions/3.0.3.md#schema-object):
+
+    **Combiners**
+    - `OneOf SchemaRefs` — exactly one subschema must match
+    - `AnyOf SchemaRefs` — at least one subschema must match
+    - `AllOf SchemaRefs` — all subschemas must match
+    - `Not *SchemaRef` — must not match this subschema
+
+    **Core**
+    - `Type *Types` — one or more type names
+    - `Title string`
+    - `Format string` — e.g. `"date-time"`, `"uuid"`
+    - `Description string`
+    - `Enum []any`
+    - `Default any`
+    - `Example any`
+    - `Deprecated bool`
+
+    **Numbers**
+    - `Min *float64` (`minimum`)
+    - `Max *float64` (`maximum`)
+    - `ExclusiveMin ExclusiveBound` — bool in 3.0, float64 in 3.1
+    - `ExclusiveMax ExclusiveBound`
+    - `MultipleOf *float64`
+
+    **Strings**
+    - `MinLength uint64`
+    - `MaxLength *uint64`
+    - `Pattern string`
+
+    **Arrays**
+    - `Items *SchemaRef`
+    - `MinItems uint64`
+    - `MaxItems *uint64`
+    - `UniqueItems bool`
+
+    **Objects**
+    - `Properties Schemas` — `map[string]*SchemaRef`
+    - `Required []string`
+    - `AdditionalProperties AdditionalProperties`
+    - `MinProps uint64`
+    - `MaxProps *uint64`
+    - `Discriminator *Discriminator`
+
+    **Visibility**
+    - `Nullable bool` (3.0 only; use `Type: ["string","null"]` in 3.1)
+    - `ReadOnly bool`
+    - `WriteOnly bool`
+
+    **OpenAPI 3.1+ only**
+    - `Const any`
+    - `Examples []any`
+    - `PrefixItems SchemaRefs`
+    - `Contains *SchemaRef`, `MinContains *uint64`, `MaxContains *uint64`
+    - `PatternProperties Schemas`
+    - `DependentSchemas Schemas`, `DependentRequired map[string][]string`
+    - `PropertyNames *SchemaRef`
+    - `UnevaluatedItems BoolSchema`, `UnevaluatedProperties BoolSchema`
+    - `If *SchemaRef`, `Then *SchemaRef`, `Else *SchemaRef`
+    - `Defs Schemas` (`$defs`)
+    - `SchemaID string` (`$id`)
+  </Accordion>
+</AccordionGroup>

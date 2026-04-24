@@ -1,0 +1,176 @@
+---
+title: "Validate OpenAPI documents using kin-openapi's Validate"
+description: "Learn how to validate OpenAPI spec files, including schema formats, examples, default values, and regex patterns using kin-openapi."
+---
+
+Document validation checks the structural correctness of a loaded OpenAPI document, verifying that schemas are well-formed, that example values match their declared schemas, that default values conform to their types, and that any regex patterns can be compiled. By calling `doc.Validate(ctx)` after loading a document you surface these issues before the document is ever used for request or response validation.
+
+## Basic validation
+
+After loading a document with `openapi3.Loader`, call `Validate` on the resulting `*openapi3.T` to check it against the OpenAPI specification:
+
+```go
+import (
+    "context"
+
+    "github.com/getkin/kin-openapi/openapi3"
+)
+
+func main() {
+    ctx := context.Background()
+
+    loader := openapi3.NewLoader()
+    doc, err := loader.LoadFromFile("myspec.yaml")
+    if err != nil {
+        panic(err)
+    }
+
+    if err = doc.Validate(ctx); err != nil {
+        panic(err)
+    }
+}
+```
+
+`Validate` accepts a variadic list of `ValidationOption` values that control which checks are performed.
+
+## Validation options
+
+Each option is a function that returns a `ValidationOption`. Pass one or more options as additional arguments to `doc.Validate`.
+
+### Schema format validation
+
+The OpenAPI specification treats `format` as an open value — schemas may declare custom formats that are not part of the spec. For this reason, format validation is **disabled by default**.
+
+<Tip>
+  Enable format validation only when you control all format values used in your spec and have registered validators for any custom formats. Leaving it disabled is the correct behavior for most documents.
+</Tip>
+
+```go
+// Enable format checks (e.g. "date-time", "uuid", "email")
+err = doc.Validate(ctx, openapi3.EnableSchemaFormatValidation())
+
+// Explicitly disable (this is the default)
+err = doc.Validate(ctx, openapi3.DisableSchemaFormatValidation())
+```
+
+### Schema pattern validation
+
+By default, every `pattern` field in a schema is compiled with Go's `regexp` package. If a pattern uses syntax that is valid in PCRE but not in Go's RE2 engine, validation will return an error. You can disable pattern validation to accept such documents:
+
+```go
+// Disable pattern compilation (accept non-Go-compatible regex)
+err = doc.Validate(ctx, openapi3.DisableSchemaPatternValidation())
+
+// Re-enable (this is the default)
+err = doc.Validate(ctx, openapi3.EnableSchemaPatternValidation())
+```
+
+### Schema defaults validation
+
+By default, any `default` value declared in a schema is validated against that schema. Disable this check when working with legacy documents that contain invalid defaults you cannot immediately fix:
+
+```go
+// Disable default value validation
+err = doc.Validate(ctx, openapi3.DisableSchemaDefaultsValidation())
+
+// Re-enable (this is the default)
+err = doc.Validate(ctx, openapi3.EnableSchemaDefaultsValidation())
+```
+
+### Examples validation
+
+By default, all `example` and `examples` values embedded in schemas are validated against their parent schema. Disable this when your spec contains illustrative examples that do not strictly conform to the schema:
+
+```go
+// Disable example validation
+err = doc.Validate(ctx, openapi3.DisableExamplesValidation())
+
+// Re-enable (this is the default)
+err = doc.Validate(ctx, openapi3.EnableExamplesValidation())
+```
+
+### Sibling fields next to `$ref`
+
+The OpenAPI 3.0 specification does not permit fields to appear alongside a `$ref` object. `kin-openapi` enforces this rule by default, but you can selectively allow specific fields:
+
+```go
+// Allow "description" and "summary" as siblings of $ref
+err = doc.Validate(ctx, openapi3.AllowExtraSiblingFields("description", "summary"))
+```
+
+### Extension fields next to `$ref`
+
+Fields starting with `x-` (vendor extensions) are permitted as siblings of `$ref` by default. Use `ProhibitExtensionsWithRef` to enforce strict compliance:
+
+```go
+// Prohibit x- extension fields alongside $ref
+err = doc.Validate(ctx, openapi3.ProhibitExtensionsWithRef())
+
+// Restore the permissive default
+err = doc.Validate(ctx, openapi3.AllowExtensionsWithRef())
+```
+
+### OpenAPI 3.1 documents
+
+For documents that use OpenAPI 3.1, pass `IsOpenAPI31OrLater()` to enable JSON Schema Draft 2020-12 compatible validation:
+
+```go
+err = doc.Validate(ctx, openapi3.IsOpenAPI31OrLater())
+```
+
+### Custom regex compiler
+
+If your spec uses patterns that require a different regex engine (for example [dlclark/regexp2](https://github.com/dlclark/regexp2) for PCRE2 support), you can override the compiler used during pattern validation:
+
+```go
+import "github.com/getkin/kin-openapi/openapi3"
+
+// RegexCompilerFunc has the signature: func(pattern string) (openapi3.RegexEngine, error)
+err = doc.Validate(ctx, openapi3.SetRegexCompiler(myCompilerFunc))
+```
+
+## Passing options through context
+
+Instead of supplying options directly to `Validate`, you can attach them to the context using `WithValidationOptions`. This is useful when validation happens deep in a call stack and you want to avoid threading option arguments through multiple layers:
+
+```go
+ctx := openapi3.WithValidationOptions(
+    context.Background(),
+    openapi3.DisableExamplesValidation(),
+    openapi3.EnableSchemaFormatValidation(),
+)
+
+// Validate reads options from the context
+err = doc.Validate(ctx)
+```
+
+## Combining multiple options
+
+Options compose freely — pass as many as needed in a single call:
+
+```go
+err = doc.Validate(ctx,
+    openapi3.EnableSchemaFormatValidation(),
+    openapi3.DisableSchemaPatternValidation(),
+    openapi3.DisableExamplesValidation(),
+    openapi3.AllowExtraSiblingFields("description"),
+)
+```
+
+## CLI validation
+
+The library ships a standalone `validate` command that can check a local spec file from the command line without writing any Go code:
+
+```bash
+go run github.com/getkin/kin-openapi/cmd/validate@latest -- myspec.yaml
+```
+
+The command accepts flags that mirror the programmatic options:
+
+| Flag          | Effect                                          |
+|---------------|-------------------------------------------------|
+| `--circular`  | Allow circular references                       |
+| `--defaults`  | Validate schema default values                  |
+| `--examples`  | Validate example values                         |
+| `--ext`       | Enable format validation                        |
+| `--patterns`  | Validate regex patterns                         |

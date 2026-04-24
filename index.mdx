@@ -1,97 +1,86 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "kin-openapi: Parse and validate OpenAPI specs in Go"
+description: "Parse, validate, and convert OpenAPI 2.0 and 3.x documents in Go. Validate HTTP requests and responses against your API spec with a single import."
 ---
 
-## Setting up
+kin-openapi is a Go library that brings full OpenAPI support to your applications — from loading and validating spec documents to validating live HTTP traffic against your API contract. It supports OpenAPI 2.0 (Swagger), OpenAPI 3.0, and OpenAPI 3.1, and is used by projects like [oapi-codegen](https://github.com/oapi-codegen/oapi-codegen), [goadesign/goa](https://github.com/goadesign/goa), and [Tufin/oasdiff](https://github.com/Tufin/oasdiff).
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Load your first OpenAPI document and validate an HTTP request in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="download" href="/installation">
+    Add kin-openapi to your Go module with a single `go get` command.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Request & Response Validation" icon="shield-check" href="/guides/request-response-validation">
+    Validate live HTTP traffic against your OpenAPI spec at runtime.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Package Reference" icon="book" href="/reference/packages">
+    Explore all public packages: openapi3, openapi3filter, openapi3gen, and more.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What you can do with kin-openapi
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="Load & parse specs" icon="file-code" href="/concepts/loading-documents">
+    Load OpenAPI documents from files, URLs, raw bytes, or Go's `embed.FS`. Circular references and external `$ref` links are resolved automatically.
+  </Card>
+  <Card title="Validate documents" icon="circle-check" href="/guides/validating-documents">
+    Verify that an OpenAPI document conforms to the spec, including schema formats, examples, patterns, and defaults.
+  </Card>
+  <Card title="Validate HTTP traffic" icon="arrows-left-right" href="/guides/request-response-validation">
+    Use `openapi3filter` to validate incoming requests and outgoing responses against operation definitions.
+  </Card>
+  <Card title="Route requests" icon="route" href="/guides/routing">
+    Map `http.Request` objects to their matching OpenAPI operations using the built-in gorilla/mux router.
+  </Card>
+  <Card title="Generate schemas" icon="wand-magic-sparkles" href="/guides/schema-generation">
+    Automatically generate `openapi3.Schema` values from Go types with `openapi3gen`.
+  </Card>
+  <Card title="Convert Swagger to OpenAPI 3" icon="arrow-right-arrow-left" href="/guides/openapi2-to-openapi3">
+    Convert OpenAPI 2.0 (Swagger) documents to OpenAPI 3.0 with `openapi2conv`.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Get started in three steps
 
-## Need inspiration?
+<Steps>
+  <Step title="Install the library">
+    Add kin-openapi to your Go module:
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    ```bash
+    go get github.com/getkin/kin-openapi@latest
+    ```
+  </Step>
+  <Step title="Load your OpenAPI document">
+    Use `openapi3.NewLoader()` to load and resolve a spec file:
+
+    ```go
+    loader := openapi3.NewLoader()
+    doc, err := loader.LoadFromFile("openapi.yaml")
+    if err != nil {
+        log.Fatal(err)
+    }
+    ```
+  </Step>
+  <Step title="Validate requests and responses">
+    Wire up the middleware or call `ValidateRequest` / `ValidateResponse` directly in your HTTP handlers.
+
+    ```go
+    router, _ := gorillamux.NewRouter(doc)
+    route, pathParams, _ := router.FindRoute(httpReq)
+
+    input := &openapi3filter.RequestValidationInput{
+        Request:    httpReq,
+        PathParams: pathParams,
+        Route:      route,
+    }
+    _ = openapi3filter.ValidateRequest(ctx, input)
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+  See the [Quickstart](/quickstart) for a complete, runnable example that covers loading, validating, and routing in one program.
+</Tip>

@@ -1,0 +1,207 @@
+---
+title: "Route HTTP requests to OpenAPI operations with gorillamux"
+description: "Use the gorilla/mux-based router to match incoming HTTP requests to OpenAPI operations, extract path parameters, and handle routing errors."
+---
+
+Before validating a request or response, kin-openapi must determine which OpenAPI operation the request corresponds to. The `gorillamux` package provides a router that builds a [gorilla/mux](https://github.com/gorilla/mux) routing table from a validated `*openapi3.T` document. Calling `FindRoute` on the resulting router maps an `*http.Request` to its matching operation and extracts any path parameters declared in the spec.
+
+## Creating a router
+
+Pass a validated `*openapi3.T` to `gorillamux.NewRouter`. The document **must** be validated before being passed to `NewRouter` — the function assumes the spec is structurally correct and does not re-validate it.
+
+```go
+import (
+    "context"
+
+    "github.com/getkin/kin-openapi/openapi3"
+    "github.com/getkin/kin-openapi/routers/gorillamux"
+)
+
+ctx := context.Background()
+loader := openapi3.NewLoader()
+doc, err := loader.LoadFromFile("openapi.yaml")
+if err != nil {
+    panic(err)
+}
+
+// Validate before creating the router
+if err = doc.Validate(ctx); err != nil {
+    panic(err)
+}
+
+router, err := gorillamux.NewRouter(doc)
+if err != nil {
+    panic(err)
+}
+```
+
+`NewRouter` returns a `routers.Router` interface, so you can swap the implementation without changing downstream code.
+
+## Finding a route
+
+Call `FindRoute` with an `*http.Request`. It returns:
+
+- `*routers.Route` — the matched route, including the spec, server, path, path item, HTTP method, and operation.
+- `map[string]string` — path parameters extracted from the URL (e.g. `{"id": "42"}` for `/items/{id}`).
+- `error` — `routers.ErrPathNotFound` or `routers.ErrMethodNotAllowed` when no match is found.
+
+```go
+import (
+    "net/http"
+
+    "github.com/getkin/kin-openapi/routers"
+)
+
+httpReq, _ := http.NewRequest(http.MethodGet, "/items/42", nil)
+
+route, pathParams, err := router.FindRoute(httpReq)
+if err != nil {
+    switch err {
+    case routers.ErrPathNotFound:
+        // No path in the spec matches this URL
+    case routers.ErrMethodNotAllowed:
+        // The path matched but the HTTP method is not defined for it
+    default:
+        // Unexpected error
+    }
+    panic(err)
+}
+
+// Use pathParams in validation or handler logic
+fmt.Println("matched operation:", route.Operation.OperationID)
+fmt.Println("path params:", pathParams)
+```
+
+## The Route struct
+
+`routers.Route` describes everything about the matched operation:
+
+```go
+type Route struct {
+    Spec      *openapi3.T        // the full OpenAPI document
+    Server    *openapi3.Server   // the server entry that matched (scheme, host, base path)
+    Path      string             // the path template, e.g. "/items/{id}"
+    PathItem  *openapi3.PathItem // parameters and operations for this path
+    Method    string             // the HTTP method in uppercase, e.g. "GET"
+    Operation *openapi3.Operation // the matched operation object
+}
+```
+
+Use `route.Operation` to access the operation's parameters, request body schema, responses, security requirements, and any other fields from the spec:
+
+```go
+op := route.Operation
+fmt.Println("summary:", op.Summary)
+fmt.Println("tags:", op.Tags)
+
+// Iterate declared responses
+for code, ref := range op.Responses.Map() {
+    fmt.Println("status:", code, "description:", *ref.Value.Description)
+}
+```
+
+## Complete example
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "net/http"
+
+    "github.com/getkin/kin-openapi/openapi3"
+    "github.com/getkin/kin-openapi/routers"
+    "github.com/getkin/kin-openapi/routers/gorillamux"
+)
+
+func main() {
+    ctx := context.Background()
+
+    loader := openapi3.NewLoader()
+    doc, err := loader.LoadFromData([]byte(`
+openapi: "3.0.3"
+info:
+  title: Items API
+  version: "1.0"
+paths:
+  /items/{id}:
+    get:
+      operationId: getItem
+      summary: Get an item by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Success
+`))
+    if err != nil {
+        panic(err)
+    }
+    if err = doc.Validate(ctx); err != nil {
+        panic(err)
+    }
+
+    router, err := gorillamux.NewRouter(doc)
+    if err != nil {
+        panic(err)
+    }
+
+    httpReq, _ := http.NewRequest(http.MethodGet, "/items/42", nil)
+
+    route, pathParams, err := router.FindRoute(httpReq)
+    if err != nil {
+        switch err {
+        case routers.ErrPathNotFound:
+            fmt.Println("no matching path")
+        case routers.ErrMethodNotAllowed:
+            fmt.Println("method not allowed")
+        }
+        return
+    }
+
+    fmt.Println("operation:", route.Operation.OperationID) // getItem
+    fmt.Println("method:   ", route.Method)                // GET
+    fmt.Println("path:     ", route.Path)                  // /items/{id}
+    fmt.Println("id param: ", pathParams["id"])            // 42
+}
+```
+
+## Error handling
+
+| Error                        | Meaning                                                                     |
+|------------------------------|-----------------------------------------------------------------------------|
+| `routers.ErrPathNotFound`    | No path template in the spec matches the request URL.                       |
+| `routers.ErrMethodNotAllowed`| The URL matched a path, but the HTTP method is not defined for that path.   |
+
+Both errors are values of type `*routers.RouteError` with a human-readable `Reason` string.
+
+## Legacy router
+
+A second router is available in `routers/legacy` for compatibility with older code. It uses a custom path-pattern matching engine instead of gorilla/mux and does not distinguish between `ErrPathNotFound` and `ErrMethodNotAllowed`. Prefer `gorillamux` for new projects:
+
+```go
+import "github.com/getkin/kin-openapi/routers/legacy"
+
+router, err := legacy.NewRouter(doc)
+```
+
+## Custom router implementations
+
+Both router packages return the `routers.Router` interface:
+
+```go
+type Router interface {
+    FindRoute(req *http.Request) (route *Route, pathParams map[string]string, err error)
+}
+```
+
+Implement this interface to integrate kin-openapi with any routing library or to add custom matching logic.
+
+<Note>
+  If you see unexpected `ErrPathNotFound` errors and your servers list contains `localhost` entries with explicit scheme and host, try converting those server URLs to relative paths (path only, no scheme or host). The gorilla/mux router matches the request host and scheme against the `servers` list, so a mismatch causes the path lookup to fail.
+</Note>

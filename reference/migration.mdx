@@ -1,0 +1,289 @@
+---
+title: "kin-openapi upgrade migration guide: version changes"
+description: "Step-by-step guidance for upgrading between kin-openapi versions with common breaking changes and how to fix them in your Go code."
+---
+
+kin-openapi follows semver but remains pre-1.0, which means breaking API changes can land in any minor release. Patch releases are safe to apply without code changes. When upgrading across multiple minor versions, work through the sections below in order — each describes what changed, why, and exactly how to update your code. For the authoritative list of all changes, including non-breaking improvements, see the [GitHub releases page](https://github.com/getkin/kin-openapi/releases).
+
+## v0.61.0 — The rename wave
+
+The biggest single breaking change in the library's history renamed the root document type, the loader, and all top-level load functions to follow standard Go idioms.
+
+<Tabs>
+<Tab title="Root document type">
+
+```go
+// Before v0.61.0
+var doc *openapi3.Swagger
+
+// After v0.61.0
+var doc *openapi3.T
+```
+
+</Tab>
+<Tab title="Creating a loader">
+
+```go
+// Before v0.61.0
+loader := openapi3.NewSwaggerLoader()
+
+// After v0.61.0
+loader := openapi3.NewLoader()
+```
+
+</Tab>
+<Tab title="Loading from a file">
+
+```go
+// Before v0.61.0
+doc, err := openapi3.LoadSwaggerFromFile("openapi.yaml")
+
+// After v0.61.0
+loader := openapi3.NewLoader()
+doc, err := loader.LoadFromFile("openapi.yaml")
+```
+
+</Tab>
+<Tab title="openapi2conv functions">
+
+```go
+// Before v0.61.0
+v3doc, err := openapi2conv.ToV3Swagger(&v2doc)
+v2doc, err := openapi2conv.FromV3Swagger(v3doc)
+
+// After v0.61.0
+v3doc, err := openapi2conv.ToV3(&v2doc)
+v2doc, err := openapi2conv.FromV3(v3doc)
+```
+
+</Tab>
+</Tabs>
+
+The full rename table is in the [changelog](/reference/changelog#v0610--the-rename-wave).
+
+---
+
+## v0.124.0 — `Schema.Type` is now `*Type`
+
+`openapi3.Schema.Type` changed from a plain `string` to the pointer type `*openapi3.Type`. The new type provides methods `Is`, `Includes`, `Permits`, and `Slice` for safe comparison and iteration.
+
+<Tabs>
+<Tab title="Checking a single type">
+
+```go
+// Before v0.124.0
+if schema.Type == "string" {
+    // ...
+}
+
+// After v0.124.0
+if schema.Type.Is("string") {
+    // ...
+}
+```
+
+</Tab>
+<Tab title="Checking multiple types">
+
+```go
+// Before v0.124.0
+if schema.Type == "integer" || schema.Type == "number" {
+    // ...
+}
+
+// After v0.124.0
+if schema.Type.Includes("integer") || schema.Type.Includes("number") {
+    // ...
+}
+```
+
+</Tab>
+<Tab title="Iterating over types">
+
+```go
+// Before v0.124.0 — Type was always a single string
+fmt.Println(schema.Type)
+
+// After v0.124.0 — Type may hold multiple values (OpenAPI 3.1)
+for _, t := range schema.Type.Slice() {
+    fmt.Println(t)
+}
+```
+
+</Tab>
+</Tabs>
+
+---
+
+## v0.122.0 — `Paths` and `Responses` are now structs
+
+`openapi3.Paths`, `openapi3.Responses`, and `openapi3.Callback` changed from plain `map` types to structs with an `Extensions` field and accessor methods. The `Paths` and `Responses` fields on `openapi3.T` and `openapi3.Operation` are also now pointers.
+
+<Tabs>
+<Tab title="Iterating paths">
+
+```go
+// Before v0.122.0
+for path, pathItem := range doc.Paths {
+    _ = path
+    _ = pathItem
+}
+
+// After v0.122.0
+for path, pathItem := range doc.Paths.Map() {
+    _ = path
+    _ = pathItem
+}
+// Or use InMatchingOrder for deterministic iteration:
+for _, path := range doc.Paths.InMatchingOrder() {
+    pathItem := doc.Paths.Find(path)
+    _ = pathItem
+}
+```
+
+</Tab>
+<Tab title="Setting a path">
+
+```go
+// Before v0.122.0
+doc.Paths["/items"] = &openapi3.PathItem{...}
+
+// After v0.122.0
+doc.Paths.Set("/items", &openapi3.PathItem{...})
+```
+
+</Tab>
+<Tab title="Getting a response by status">
+
+```go
+// Before v0.122.0
+ref := operation.Responses.Get(200)
+
+// After v0.122.0
+ref := operation.Responses.Status(200)
+```
+
+</Tab>
+<Tab title="Counting paths">
+
+```go
+// Before v0.122.0
+count := len(doc.Paths)
+
+// After v0.122.0
+count := doc.Paths.Len()
+```
+
+</Tab>
+</Tabs>
+
+---
+
+## v0.113.0 — `AdditionalProperties` field restructured
+
+The separate `AdditionalProperties *SchemaRef` and `AdditionalPropertiesAllowed *bool` fields were merged into a single `AdditionalProperties` struct with `.Schema` and `.Has` sub-fields.
+
+<Tabs>
+<Tab title="Checking if additional properties are allowed">
+
+```go
+// Before v0.113.0
+if schema.AdditionalPropertiesAllowed != nil && *schema.AdditionalPropertiesAllowed {
+    // additional properties allowed
+}
+
+// After v0.113.0
+if schema.AdditionalProperties.Has != nil && *schema.AdditionalProperties.Has {
+    // additional properties allowed
+}
+```
+
+</Tab>
+<Tab title="Accessing the additional properties schema">
+
+```go
+// Before v0.113.0
+if schema.AdditionalProperties != nil {
+    additionalSchema := schema.AdditionalProperties.Value
+    _ = additionalSchema
+}
+
+// After v0.113.0
+if schema.AdditionalProperties.Schema != nil {
+    additionalSchema := schema.AdditionalProperties.Schema.Value
+    _ = additionalSchema
+}
+```
+
+</Tab>
+<Tab title="T.Components is now a pointer">
+
+```go
+// Before v0.113.0
+schema := doc.Components.Schemas["MyModel"]
+
+// After v0.113.0
+schema := doc.Components.Schemas["MyModel"] // same access, but nil-check Components first
+if doc.Components != nil {
+    schema := doc.Components.Schemas["MyModel"]
+    _ = schema
+}
+```
+
+</Tab>
+</Tabs>
+
+---
+
+## v0.126.0 — Circular reference handling removed
+
+`openapi3.CircularReferenceError` and `openapi3.CircularReferenceCounter` were removed entirely. The loader now resolves circular references automatically via reference backtracking.
+
+<Tabs>
+<Tab title="Error handling">
+
+```go
+// Before v0.126.0
+doc, err := loader.LoadFromFile("openapi.yaml")
+if err != nil {
+    var circErr *openapi3.CircularReferenceError
+    if errors.As(err, &circErr) {
+        // handle circular reference
+    }
+}
+
+// After v0.126.0
+doc, err := loader.LoadFromFile("openapi.yaml")
+if err != nil {
+    // CircularReferenceError no longer exists; circular refs resolve cleanly
+    log.Fatal(err)
+}
+```
+
+</Tab>
+</Tabs>
+
+Remove any `CircularReferenceError` or `CircularReferenceCounter` references from your code. The loader handles all circular reference resolution transparently.
+
+---
+
+## v0.131.0 — Zip body decoder not auto-registered
+
+`openapi3filter.ZipFileBodyDecoder` is no longer registered automatically. If your application validates `application/zip` request or response bodies, you must register the decoder manually at startup.
+
+```go
+// Before v0.131.0 — registration happened automatically
+
+// After v0.131.0 — add this to your initialization code if you need zip validation
+openapi3filter.RegisterBodyDecoder("application/zip", openapi3filter.ZipFileBodyDecoder)
+```
+
+<Tip>
+If your API does not handle `application/zip` content types, no action is required — this change has no effect on applications that do not validate zip bodies.
+</Tip>
+
+---
+
+<Tip>
+For the full diff of every release, visit the [kin-openapi releases page](https://github.com/getkin/kin-openapi/releases). Each release note links to the relevant pull requests and issues.
+</Tip>

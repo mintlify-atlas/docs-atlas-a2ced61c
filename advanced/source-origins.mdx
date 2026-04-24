@@ -1,0 +1,165 @@
+---
+title: "Track source file locations with Origin in kin-openapi"
+description: "Enable Origin tracking to record the file, line, and column of every element in a loaded OpenAPI spec — useful for linters, diff tools, and editors."
+---
+
+When you load an OpenAPI spec with kin-openapi, the parsed Go structs contain the logical content of the document but nothing about where each element appeared in the source file. For tools that need to report problems precisely — linters that point to the offending line, diff tools that annotate changed fields, or language-server extensions — that positional information is essential. Enabling `IncludeOrigin` on the loader causes a post-processing pass to record the file path, line number, and column of every object and scalar in the spec tree.
+
+## Enabling origin tracking
+
+Set `IncludeOrigin = true` on the loader instance rather than using any package-level global:
+
+```go
+loader := openapi3.NewLoader()
+loader.IncludeOrigin = true
+
+doc, err := loader.LoadFromFile("openapi.yaml")
+if err != nil {
+    log.Fatal(err)
+}
+```
+
+<Note>
+Origin data is populated by a post-processing step after YAML decoding. It is **not** part of the OpenAPI spec itself and is excluded from serialisation: marshalling a loaded document back to JSON or YAML will not include any origin fields.
+</Note>
+
+## The Origin and Location structs
+
+Each OpenAPI object that carries an `Origin` field (e.g. `Info`, `Schema`, `Parameter`, `PathItem`) exposes a `*openapi3.Origin` value after loading:
+
+```go
+type Origin struct {
+    // Key is the source location of the object itself —
+    // where the YAML/JSON key that introduces this object appears.
+    Key *Location
+
+    // Fields maps each scalar field name within the object to its location.
+    // For example, Fields["description"] gives the line of the description field.
+    Fields map[string]Location
+
+    // Sequences maps sequence-valued field names to a slice of Locations,
+    // one per item. Used for fields like "enum", "required", and "servers"
+    // where individual items are scalars without their own Origin field.
+    Sequences map[string][]Location
+}
+
+type Location struct {
+    File   string // absolute or relative path to the source file
+    Line   int    // 1-based line number
+    Column int    // 1-based column number
+    Name   string // the key name at this location (informational)
+}
+```
+
+## Accessing origin data
+
+<Tabs>
+  <Tab title="Object location (Key)">
+    `Key` gives the position of the object itself — the YAML mapping node that starts the object:
+
+    ```go
+    info := doc.Info
+    if info.Origin != nil && info.Origin.Key != nil {
+        fmt.Println(info.Origin.Key.File)   // "openapi.yaml"
+        fmt.Println(info.Origin.Key.Line)   // e.g. 2
+        fmt.Println(info.Origin.Key.Column) // e.g. 1
+    }
+    ```
+  </Tab>
+
+  <Tab title="Scalar field location (Fields)">
+    `Fields` maps each scalar property name to its `Location`:
+
+    ```go
+    if origin := doc.Info.Origin; origin != nil {
+        if loc, ok := origin.Fields["description"]; ok {
+            fmt.Printf("description is at %s:%d:%d\n", loc.File, loc.Line, loc.Column)
+        }
+        if loc, ok := origin.Fields["title"]; ok {
+            fmt.Printf("title is at %s:%d\n", loc.File, loc.Line)
+        }
+    }
+    ```
+  </Tab>
+
+  <Tab title="Sequence item locations (Sequences)">
+    `Sequences` provides per-item locations for array-valued scalar fields such as `enum`, `required`, and `servers`:
+
+    ```go
+    // Assuming a schema with an enum field:
+    schema := doc.Components.Schemas["Status"].Value
+    if schema.Origin != nil {
+        for i, loc := range schema.Origin.Sequences["enum"] {
+            fmt.Printf("enum[%d] = %s:%d\n", i, loc.File, loc.Line)
+        }
+    }
+
+    // Or for the "required" array on an object schema:
+    for i, loc := range schema.Origin.Sequences["required"] {
+        fmt.Printf("required[%d] at line %d\n", i, loc.Line)
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Complete example
+
+The following program loads a spec with origin tracking enabled and prints the source location of every path and the title of the API:
+
+```go
+package main
+
+import (
+    "fmt"
+    "log"
+
+    "github.com/getkin/kin-openapi/openapi3"
+)
+
+func main() {
+    loader := openapi3.NewLoader()
+    loader.IncludeOrigin = true
+
+    doc, err := loader.LoadFromFile("openapi.yaml")
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    // Print the location of the info object and its title field.
+    if doc.Info != nil && doc.Info.Origin != nil {
+        key := doc.Info.Origin.Key
+        if key != nil {
+            fmt.Printf("info object starts at %s:%d:%d\n", key.File, key.Line, key.Column)
+        }
+        if loc, ok := doc.Info.Origin.Fields["title"]; ok {
+            fmt.Printf("title field is at %s:%d:%d\n", loc.File, loc.Line, loc.Column)
+        }
+    }
+
+    // Print the source location of each path item.
+    for _, path := range doc.Paths.InMatchingOrder() {
+        item := doc.Paths.Find(path)
+        if item != nil && item.Origin != nil && item.Origin.Key != nil {
+            loc := item.Origin.Key
+            fmt.Printf("path %q defined at %s:%d\n", path, loc.File, loc.Line)
+        }
+    }
+
+    // Print locations of individual enum values in a schema.
+    if statusSchema, ok := doc.Components.Schemas["Status"]; ok {
+        s := statusSchema.Value
+        if s != nil && s.Origin != nil {
+            for i, loc := range s.Origin.Sequences["enum"] {
+                fmt.Printf("  enum[%d] at line %d col %d\n", i, loc.Line, loc.Column)
+            }
+        }
+    }
+}
+```
+
+## Notes on serialisation
+
+Origin data is stored in fields tagged `json:"-"` and `yaml:"-"`. When you marshal a loaded `*openapi3.T` to JSON or YAML, origin information is silently omitted. This means:
+
+- You can freely internalize refs or otherwise mutate the document and then serialize it without origin data leaking into the output.
+- If you need to persist origin data alongside the spec, you must serialize the `Origin` values yourself into a separate side-channel structure.

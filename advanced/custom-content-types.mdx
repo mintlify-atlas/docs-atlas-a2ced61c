@@ -1,0 +1,193 @@
+---
+title: "Supporting custom content types in request validation"
+description: "Register custom body decoders to validate non-standard content types like XML or multipart formats during HTTP request and response validation."
+---
+
+By default, kin-openapi can decode and validate a fixed set of content types. When your API accepts bodies with content types not in that built-in list — such as `application/xml`, a proprietary binary format, or a vendor-specific media type — the validator will return an `unsupported content type` parse error. Registering a custom body decoder tells the library how to turn the raw bytes of that content type into a Go value that can then be validated against the OpenAPI schema.
+
+## Built-in decoders
+
+The following content types are registered automatically when the `openapi3filter` package is imported:
+
+| Content type | Decoder |
+|---|---|
+| `application/json` | `JSONBodyDecoder` |
+| `application/json-patch+json` | `JSONBodyDecoder` |
+| `application/merge-patch+json` | `JSONBodyDecoder` |
+| `application/ld+json` | `JSONBodyDecoder` |
+| `application/hal+json` | `JSONBodyDecoder` |
+| `application/vnd.api+json` | `JSONBodyDecoder` |
+| `application/problem+json` | `JSONBodyDecoder` |
+| `application/octet-stream` | `FileBodyDecoder` |
+| `application/x-www-form-urlencoded` | `UrlencodedBodyDecoder` |
+| `application/x-yaml` | `YamlBodyDecoder` |
+| `application/yaml` | `YamlBodyDecoder` |
+| `multipart/form-data` | `MultipartBodyDecoder` |
+| `text/csv` | `CsvBodyDecoder` |
+| `text/plain` | `PlainBodyDecoder` |
+
+<Note>
+Since **v0.131.0**, `ZipFileBodyDecoder` is no longer registered by default. If your API accepts `application/zip` bodies, you must explicitly call `RegisterBodyDecoder("application/zip", openapi3filter.ZipFileBodyDecoder)` during initialization.
+</Note>
+
+## The BodyDecoder type
+
+A body decoder is a function with the following signature:
+
+```go
+type BodyDecoder func(
+    body   io.Reader,
+    header http.Header,
+    schema *openapi3.SchemaRef,
+    encFn  EncodingFn,
+) (decoded any, err error)
+```
+
+The function must return a value that is one of:
+- A primitive (`string`, `float64`, `bool`, `json.Number`)
+- `[]any` for arrays
+- `map[string]any` for objects
+
+`EncodingFn` is a helper for multipart and form scenarios that returns the `*openapi3.Encoding` for a named body part:
+
+```go
+type EncodingFn func(partName string) *openapi3.Encoding
+```
+
+You can ignore `encFn` if your decoder handles a simple non-multipart body.
+
+## Registering a decoder
+
+Use `RegisterBodyDecoder` to associate a decoder with a content type. Decoders are stored in a package-level map, so registration should happen once at program startup — typically in `main` or an `init` function. The call is **not** goroutine-safe.
+
+```go
+func RegisterBodyDecoder(contentType string, decoder BodyDecoder)
+```
+
+To check whether a decoder is already registered for a content type, use `RegisteredBodyDecoder`:
+
+```go
+decoder := openapi3filter.RegisteredBodyDecoder("application/xml")
+// returns nil if no decoder is registered
+```
+
+To remove a decoder, call `UnregisterBodyDecoder`:
+
+```go
+openapi3filter.UnregisterBodyDecoder("application/xml")
+```
+
+## Example: registering an XML decoder
+
+<Steps>
+  <Step title="Write a decoder function">
+    The decoder receives the raw body and must return a `map[string]any` or primitive that matches the schema structure:
+
+    ```go
+    import (
+        "encoding/xml"
+        "io"
+        "net/http"
+
+        "github.com/getkin/kin-openapi/openapi3"
+        "github.com/getkin/kin-openapi/openapi3filter"
+    )
+
+    func xmlBodyDecoder(
+        body io.Reader,
+        header http.Header,
+        schema *openapi3.SchemaRef,
+        encFn openapi3filter.EncodingFn,
+    ) (any, error) {
+        data, err := io.ReadAll(body)
+        if err != nil {
+            return nil, err
+        }
+
+        // Unmarshal XML into a generic map for schema validation.
+        var result map[string]any
+        if err := xml.Unmarshal(data, (*xmlMap)(&result)); err != nil {
+            return nil, err
+        }
+        return result, nil
+    }
+    ```
+  </Step>
+
+  <Step title="Register the decoder at startup">
+    Call `RegisterBodyDecoder` before any validation occurs:
+
+    ```go
+    func main() {
+        // Register XML decoder once at program startup.
+        openapi3filter.RegisterBodyDecoder("application/xml", xmlBodyDecoder)
+
+        // Load and validate the spec as normal.
+        loader := openapi3.NewLoader()
+        doc, err := loader.LoadFromFile("openapi.yaml")
+        if err != nil {
+            panic(err)
+        }
+        if err = doc.Validate(loader.Context); err != nil {
+            panic(err)
+        }
+
+        // From this point, ValidateRequest and ValidateResponse will use
+        // xmlBodyDecoder for bodies with Content-Type: application/xml.
+    }
+    ```
+  </Step>
+
+  <Step title="Validate as usual">
+    No changes are needed to the validation call itself. The decoder is selected automatically based on the `Content-Type` header of the incoming request or response:
+
+    ```go
+    err = openapi3filter.ValidateRequest(ctx, &openapi3filter.RequestValidationInput{
+        Request:    httpReq, // Content-Type: application/xml
+        PathParams: pathParams,
+        Route:      route,
+    })
+    ```
+  </Step>
+</Steps>
+
+## Example: overriding a built-in decoder
+
+You can replace any of the built-in decoders by registering a new one for the same content type. For example, to replace the form decoder with one that performs custom transformation:
+
+```go
+func customFormDecoder(
+    body io.Reader,
+    header http.Header,
+    schema *openapi3.SchemaRef,
+    encFn openapi3filter.EncodingFn,
+) (any, error) {
+    // Parse application/x-www-form-urlencoded with custom logic.
+    data, err := io.ReadAll(body)
+    if err != nil {
+        return nil, err
+    }
+    values, err := url.ParseQuery(string(data))
+    if err != nil {
+        return nil, err
+    }
+
+    result := make(map[string]any, len(values))
+    for k, v := range values {
+        if len(v) == 1 {
+            result[k] = v[0]
+        } else {
+            result[k] = v
+        }
+    }
+    return result, nil
+}
+
+func init() {
+    openapi3filter.RegisterBodyDecoder("application/x-www-form-urlencoded", customFormDecoder)
+}
+```
+
+<Warning>
+`RegisterBodyDecoder` and `UnregisterBodyDecoder` are **not** goroutine-safe. Register all decoders during program initialization before serving any requests, and do not modify the decoder map from multiple goroutines concurrently.
+</Warning>

@@ -1,0 +1,182 @@
+---
+title: "Converting Swagger 2.0 to OpenAPI 3.0 with openapi2conv"
+description: "Use the openapi2conv package to convert Swagger 2.0 documents to OpenAPI 3.0 format, and convert back from OpenAPI 3.0 to Swagger 2.0."
+---
+
+The `openapi2conv` package provides bidirectional conversion between Swagger 2.0 (`openapi2.T`) and OpenAPI 3.0 (`openapi3.T`) documents. It handles paths, operations, parameters, request bodies, responses, schema definitions, and security schemes. Use it to migrate existing Swagger 2.0 specs to OpenAPI 3.0 so they can be used with the rest of the kin-openapi ecosystem, or to produce Swagger 2.0 output from an OpenAPI 3.0 source.
+
+## Loading a Swagger 2.0 document
+
+The `openapi2` package does not have its own file loader. Unmarshal the file contents directly into an `openapi2.T` struct:
+
+```go
+import (
+    "encoding/json"
+    "os"
+
+    "github.com/getkin/kin-openapi/openapi2"
+)
+
+data, err := os.ReadFile("swagger.json")
+if err != nil {
+    panic(err)
+}
+
+var doc2 openapi2.T
+if err = json.Unmarshal(data, &doc2); err != nil {
+    panic(err)
+}
+```
+
+For YAML files, use a YAML library that can unmarshal into a Go struct:
+
+```go
+import (
+    "os"
+
+    "github.com/oasdiff/yaml"
+    "github.com/getkin/kin-openapi/openapi2"
+)
+
+data, err := os.ReadFile("swagger.yaml")
+if err != nil {
+    panic(err)
+}
+
+var doc2 openapi2.T
+if err = yaml.Unmarshal(data, &doc2); err != nil {
+    panic(err)
+}
+```
+
+## Converting Swagger 2.0 to OpenAPI 3.0
+
+Call `openapi2conv.ToV3` with the loaded `*openapi2.T`:
+
+```go
+import "github.com/getkin/kin-openapi/openapi2conv"
+
+doc3, err := openapi2conv.ToV3(&doc2)
+if err != nil {
+    panic(err)
+}
+```
+
+`ToV3` returns an `*openapi3.T` that can be validated, serialized, or used directly with the router and filter packages.
+
+## Converting OpenAPI 3.0 back to Swagger 2.0
+
+`openapi2conv.FromV3` performs the reverse conversion:
+
+```go
+doc2, err := openapi2conv.FromV3(doc3)
+if err != nil {
+    panic(err)
+}
+```
+
+<Warning>
+  OpenAPI 3.0 has features with no Swagger 2.0 equivalent — `oneOf`, `anyOf`, `not`, multiple request body content types, cookie parameters, link objects, and callbacks are not representable in Swagger 2.0. Converting an OpenAPI 3.0 document that uses these features back to Swagger 2.0 with `FromV3` will silently drop or approximate the unsupported constructs. Always verify the resulting Swagger 2.0 document manually.
+</Warning>
+
+## Complete example: load → convert → validate → use
+
+```go
+package main
+
+import (
+    "context"
+    "encoding/json"
+    "fmt"
+    "net/http"
+    "os"
+
+    "github.com/getkin/kin-openapi/openapi2"
+    "github.com/getkin/kin-openapi/openapi2conv"
+    "github.com/getkin/kin-openapi/openapi3"
+    "github.com/getkin/kin-openapi/routers/gorillamux"
+)
+
+func main() {
+    // 1. Load the Swagger 2.0 file
+    data, err := os.ReadFile("swagger.json")
+    if err != nil {
+        panic(err)
+    }
+
+    var doc2 openapi2.T
+    if err = json.Unmarshal(data, &doc2); err != nil {
+        panic(err)
+    }
+
+    // 2. Convert to OpenAPI 3.0
+    doc3, err := openapi2conv.ToV3(&doc2)
+    if err != nil {
+        panic(err)
+    }
+
+    // 3. Validate the converted document
+    ctx := context.Background()
+    if err = doc3.Validate(ctx); err != nil {
+        panic(err)
+    }
+
+    // 4. Use the document — create a router, validate requests, etc.
+    router, err := gorillamux.NewRouter(doc3)
+    if err != nil {
+        panic(err)
+    }
+
+    httpReq, _ := http.NewRequest(http.MethodGet, "/pets", nil)
+    route, pathParams, err := router.FindRoute(httpReq)
+    if err != nil {
+        panic(err)
+    }
+
+    fmt.Println("matched operation:", route.Operation.OperationID)
+    fmt.Println("path params:", pathParams)
+    _ = doc3
+    _ = route
+}
+```
+
+## What gets converted
+
+`ToV3` converts the following Swagger 2.0 constructs to their OpenAPI 3.0 equivalents:
+
+| Swagger 2.0                  | OpenAPI 3.0                                      |
+|------------------------------|--------------------------------------------------|
+| `host` + `basePath` + `schemes` | `servers` array                               |
+| `definitions`                | `components/schemas`                             |
+| `parameters` (body)          | `components/requestBodies`                       |
+| `parameters` (non-body)      | `components/parameters`                          |
+| `responses`                  | `components/responses`                           |
+| `securityDefinitions`        | `components/securitySchemes`                     |
+| `consumes` / `produces`      | `content` map on request bodies and responses    |
+| `security`                   | `security` (top-level and per-operation)         |
+
+## Serializing the converted document
+
+Serialize the resulting `*openapi3.T` to JSON or YAML using the standard library:
+
+```go
+import "encoding/json"
+
+out, err := json.MarshalIndent(doc3, "", "  ")
+if err != nil {
+    panic(err)
+}
+os.WriteFile("openapi3.json", out, 0644)
+```
+
+For YAML output, use a YAML marshaler that supports `json` struct tags (e.g. `github.com/oasdiff/yaml`):
+
+```go
+import "github.com/oasdiff/yaml"
+
+out, err := yaml.Marshal(doc3)
+if err != nil {
+    panic(err)
+}
+os.WriteFile("openapi3.yaml", out, 0644)
+```

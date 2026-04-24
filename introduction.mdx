@@ -1,0 +1,57 @@
+---
+title: "kin-openapi: OpenAPI 2.0 and 3.x parsing library for Go"
+description: "A Go library for parsing, validating, and converting OpenAPI 2.0 (Swagger), 3.0, and 3.1 specs, with HTTP request and response validation."
+---
+
+kin-openapi is a Go library for working with OpenAPI specifications. It lets you load and validate OpenAPI documents, validate live HTTP requests and responses against your API contract, generate Go schemas from types, and convert OpenAPI 2.0 (Swagger) documents to OpenAPI 3.0. The library is organized into focused packages: `openapi3`, `openapi3filter`, `openapi3gen`, `openapi2`, `openapi2conv`, and `routers` (including `gorillamux` and `legacy`).
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Load your first OpenAPI document and validate an HTTP request in minutes.
+  </Card>
+  <Card title="Loading documents" icon="file-code" href="/concepts/loading-documents">
+    Load specs from files, URLs, bytes, or `embed.FS` with automatic `$ref` resolution.
+  </Card>
+  <Card title="Request & response validation" icon="shield-check" href="/guides/request-response-validation">
+    Validate live HTTP traffic against your OpenAPI spec at runtime.
+  </Card>
+  <Card title="Package reference" icon="book" href="/reference/packages">
+    Explore all public packages and their APIs.
+  </Card>
+</CardGroup>
+
+## Packages
+
+| Package | Description |
+|---|---|
+| `openapi3` | Load, parse, serialize, and validate OpenAPI 3.x documents. The `Loader` resolves all `$ref` references, including external files. |
+| `openapi3filter` | Validate HTTP requests and responses against a loaded OpenAPI 3 spec. Supports custom content-type decoders and pluggable authentication. |
+| `openapi3gen` | Generate `*openapi3.Schema` values from Go types for use in programmatically built specs. |
+| `openapi2` | Parse and serialize OpenAPI 2.0 (Swagger) documents. |
+| `openapi2conv` | Convert OpenAPI 2.0 (Swagger) documents to OpenAPI 3.0. |
+| `routers/gorillamux` | Route `http.Request` objects to their matching OpenAPI operation using gorilla/mux. |
+| `routers/legacy` | Legacy router implementation for backward compatibility. |
+
+## Key features
+
+- **Multi-version support** — targets OpenAPI 2.0 (Swagger), 3.0, and 3.1.
+- **Full `$ref` resolution** — the loader resolves local and external references, including circular ones, automatically.
+- **HTTP validation** — validate incoming requests and outgoing responses against operation definitions, including path parameters, query parameters, headers, and request bodies.
+- **Schema generation** — generate OpenAPI schema objects directly from Go types.
+- **Swagger conversion** — convert existing OpenAPI 2.0 documents to OpenAPI 3.0.
+- **Source origin tracking** — record the file, line, and column of every element in a loaded document for use in linters and diff tools.
+- **CLI validate tool** — validate any local spec file without writing code.
+
+## Notable dependents
+
+kin-openapi is used by several widely adopted Go projects:
+
+- [oapi-codegen](https://github.com/oapi-codegen/oapi-codegen) — generates Go client and server boilerplate from OpenAPI 3 specs.
+- [goadesign/goa](https://github.com/goadesign/goa) — design-based APIs and microservices in Go.
+- [Tufin/oasdiff](https://github.com/Tufin/oasdiff) — diff tool for OpenAPI Specification 3.
+- [go-fuego/fuego](https://github.com/go-fuego/fuego) — framework generating OpenAPI 3 specs from source code.
+- [danielgtaylor/apisprout](https://github.com/danielgtaylor/apisprout) — lightweight OpenAPI 3 mock server with validation.
+
+## License
+
+kin-openapi is released under the [MIT License](https://github.com/getkin/kin-openapi/blob/main/LICENSE).
